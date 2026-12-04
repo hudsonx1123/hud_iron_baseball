@@ -1,0 +1,18 @@
+L1	pass	evidence/parks.png	Low-poly toy park, two-green striped grass, red clay, white bases; purple starry stands with planets (low gravity), yellow-black spring pads, translucent blue dome; block people with heads, arms and legs; chalk-white trail; paper player cards (index.html:1147). Wind flags are in code (index.html:333), not in a shot.
+L2	pass	index.html:792	Pick one of three cards between innings, each saying what it does; cards held stack (count() in mods()).
+L3	pass	index.html:945	3D, fixed camera behind and above the batter showing the pitcher and outfield (evidence/play.png); after contact updateCamera follows the ball and returns for the next pitch. evidence/flight.png shows the follow, shot with contact_radius widened to 0.9 to force a hit.
+L4	pass	evidence/figures.png	Batter, pitcher, catcher, fielder and runner each drawn as block people with distinct poses and gear; no emoji in the code.
+F1	pass	index.html:530	Fastball, curve, slider, changeup with their own breaks and speeds (PITCH_TYPES index.html:203) and their own arm slot in the windup (index.html:984).
+F2	pass	index.html:562	Aim ring plus timing window; sweet spot gives extra speed, a centred launch, hit-stop, a white flash and a crack chord (index.html:584); hold-and-release charge with a glowing bat and a smaller ring. The sound itself was not heard.
+F3	pass	index.html:653	Landing, distance and each fielder's reach decide catches, ground outs, infield hits, singles to triples and home runs; balls, strikes, strikeouts, walks; runners advance and are animated (index.html:696, 707, 730, 763).
+F4	pass	evidence/parks.png	Normal, low gravity, wind (shifts every few pitches, index.html:512), spring wall, dome; all through one ball simulation with gravity, drag, wind, wall and dome bounces (index.html:598).
+F5	pass	index.html:492	9 innings, each with a seeded situation: deficit, runners, outs, runs needed rising with need_ramp; pitch speed and pitch types ramp by inning.
+F6	pass	index.html:165	14 ability cards, 3 offered after each inning (index.html:792), including quicker charge, batter's eye, bouncier wall hits and a low-gravity bonus.
+F7	pass	evidence/play.png	Inning, runs needed and scored, balls, strikes, outs and bases on the scoreboard; big call text; results and game-over screens with a summary (index.html:1274).
+F8	pass	index.html:154	Tickets from runs and innings saved in localStorage; three permanent upgrades bought on the title's U screen (shop scene index.html:1230). Thin stand-in as the brief marks it.
+S1	pass	index.html:492	Each inning draws a situation and a pitcher from the seeded rng.
+S2	pass	index.html:1142	Picking a card adds it to the run; mods() reads the cards wherever a value is used.
+S3	pass	index.html:598	Low gravity, wind, spring wall and dome change the batted ball's flight; low gravity and wind also touch the pitch.
+S4	pass	index.html:154	Tickets and three upgrades persist between runs.
+M1	pass	evidence/play.png	Inning 1 is the normal park, runner on second, down 1 needing 2; fastballs only; the aim hint shows; sweet spot flashes; three cards after the inning; inning 2 is the low-gravity park. The card reads "落後 1 分" rather than "0 比 1".
+C1	pass	index.html:530	Innings 1-2 fastballs only (curve_from 3); inning 3 is wind or spring (index.html:496); pitch types, speed and runs needed ramp; missing the runs by three outs ends the run and banks tickets (index.html:781).

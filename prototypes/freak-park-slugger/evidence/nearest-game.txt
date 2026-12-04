@@ -1,0 +1,1 @@
+Nearest game: Home Run Derby-style batting minigames and Super Mega Baseball; this one differs in that each inning is a roguelite stage in a park whose physics change the ball (low gravity, shifting wind, a spring wall that bounces hits back, a dome that drops high flies), with ability cards picked between innings instead of a season or a derby clock.

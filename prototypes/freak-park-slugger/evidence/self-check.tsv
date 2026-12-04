@@ -1,0 +1,55 @@
+time	2026-12-04 17:35:09
+keep	lines	0	pinned	0
+briefword	3D	shown	evidence/play.png
+checklist	L1	pass	evidence/parks.png	Look: 明亮乾淨的低多邊形玩具風。球場像桌上模型組：草地是兩種綠的格紋、紅土內野、白色壘包；每座怪咖球場有自己的招牌色（低重力 = 紫色星空看台、強風 = 飄動的橘色風旗、彈簧牆 = 黃黑條紋彈墊、屋頂 = 半透明藍色圓頂）。投手、打者和守備員都是有頭、身體、手腳的方塊小人，不是圓球或 emoji。招牌細節：球飛行時拖一條粉筆白軌跡，落地處留下記號。卡片是厚紙球員卡風格。*(provisional)*	Low-poly toy park, two-green striped grass, red clay, white bases; purple starry stands with planets (low gravity), yellow-black spring pads, translucent blue dome; block people with heads, arms and legs; chalk-white trail; paper player cards (index.html:1147). Wind flags are in code (index.html:333), not in a shot.
+checklist	L2	pass	index.html:792	References: Neon White（乾淨的低多邊形）*(guessed)*；Hades、Balatro（每關之間挑一個升級，看得出怎麼疊加）*(guessed)*；街機棒球遊戲的誇張全壘打演出 *(guessed)*。	Pick one of three cards between innings, each saying what it does; cards held stack (count() in mods()).
+checklist	L3	pass	evidence/flight.png	View: 3D · Camera: 打者後方偏高的固定視角，看得到投手和整個外野；打出去後鏡頭跟著球飛，落地再回來。*(provisional)*	3D, fixed camera behind and above the batter showing the pitcher and outfield; after contact the camera follows the ball (updateCamera index.html:945) and returns for the next pitch.
+checklist	L4	pass	evidence/figures.png	every figure drawn, no emoji, no plain circles.	Batter, pitcher, catcher, fielder and runner each drawn as block people with distinct poses and gear; no emoji in the code.
+checklist	F1	pass	index.html:530	AI 投手：4 種球（直球、曲球、滑球、變速球），每種軌跡和投球動作不同	Fastball, curve, slider, changeup with their own breaks and speeds (PITCH_TYPES index.html:203) and their own arm slot in the windup (index.html:984).
+checklist	F2	pass	index.html:562	打擊：準星瞄準加時機判定，打中甜蜜點會更遠更直，並有閃光與音效；按住蓄力打強力揮擊	Aim ring plus timing window; sweet spot gives extra speed, a centred launch, hit-stop, a white flash and a crack chord (index.html:584); hold-and-release charge with a glowing bat and a smaller ring. The sound itself was not heard.
+checklist	F3	pass	index.html:653	打擊結果判定：落點、距離、守備員接球範圍，決定出局、一壘到全壘打；好壞球、三振、保送；跑者自動推進	Landing, distance and each fielder's reach decide catches, ground outs, infield hits, singles to triples and home runs; balls, strikes, strikeouts, walks; runners advance and are animated (index.html:696, 707, 730, 763).
+checklist	F4	pass	evidence/parks.png	4 座怪咖球場加 1 座普通球場：低重力、強風（局中會變向）、彈簧外野牆、會反彈的圓頂，用真的球體物理	Normal, low gravity, wind (shifts every few pitches, index.html:512), spring wall, dome; all through one ball simulation with gravity, drag, wind, wall and dome bounces (index.html:598).
+checklist	F5	pass	index.html:492	9 局挑戰：每局隨機情境（比分、壘上跑者、出局數、要求分數），難度逐局上升	9 innings, each with a seeded situation: deficit, runners, outs, runs needed rising with need_ramp; pitch speed and pitch types ramp by inning.
+checklist	F6	pass	index.html:165	每局後 3 選 1 能力卡，約 12 種，例如蓄力更快、看得到球種、球過牆多彈一次、低重力加成	14 ability cards, 3 offered after each inning (index.html:792), including quicker charge, batter's eye, bouncier wall hits and a low-gravity bonus.
+checklist	F7	pass	evidence/play.png	比分、出局數、好壞球數、要求分數大字顯示；結算畫面	Inning, runs needed and scored, balls, strikes, outs and bases on the scoreboard; big call text; results and game-over screens with a summary (index.html:1274).
+checklist	F8	pass	index.html:154	局外貨幣與永久升級，存在瀏覽器裡 (thin stand-in)	Tickets from runs and innings saved in localStorage; three permanent upgrades bought on the title's U screen (shop scene index.html:1230). Thin stand-in as the brief marks it.
+checklist	S1	pass	index.html:492	隨機情境（每局給打者和情境）· in the slice	Each inning draws a situation and a pitcher from the seeded rng.
+checklist	S2	pass	index.html:1142	能力卡升級 · in the slice	Picking a card adds it to the run; mods() reads the cards wherever a value is used.
+checklist	S3	pass	index.html:598	怪咖球場物理（低重力、風、彈簧牆、屋頂反彈）· in the slice	Low gravity, wind, spring wall and dome change the batted ball's flight; low gravity and wind also touch the pitch.
+checklist	S4	pass	index.html:154	局外永久升級 · thin stand-in *(guessed)*	Tickets and three upgrades persist between runs.
+checklist	M1	pass	evidence/play.png	畫面出現第 1 局：普通球場、情境卡寫著「0 比 1 落後，需要 2 分」。投手抬腿投出一顆直球，提示一行字「把準星移到球會到的地方，點擊揮棒」。第一球大概會揮空或打成界外；第二、三球開始抓到時機，打準甜蜜點時會有清脆的音效和閃光，球飛很遠。拿到 2 分後過關，出現 3 張卡片，例如「強打：蓄力更快」、「選球眼：看得到球種提示」、「彈射手套：撞牆的球多彈一段」。選完進第 2 局，換成低重力球場：同樣的揮棒，球飛到看台後面，這就是混搭的接縫，第一次感受到場地改變了你的打擊。	Inning 1 is the normal park, runner on second, down 1 needing 2; fastballs only; the aim hint shows; sweet spot flashes; three cards after the inning; inning 2 is the low-gravity park. The card reads "落後 1 分" rather than "0 比 1".
+checklist	C1	pass	index.html:530	第 1–2 局是練習：只有直球，球場溫和。第 3 局開始有變化球，加上強風或彈簧牆這種會「搶走」好球的球場，也就是第一次真正的麻煩。之後投手球種越來越多、球速越來越快，要求的分數越來越高。一局在 3 個出局數內沒打到要求的分數，這次挑戰就結束，只留下貨幣。	Innings 1-2 fastballs only (curve_from 3); inning 3 is wind or spring (index.html:496); pitch types, speed and runs needed ramp; missing the runs by three outs ends the run and banks tickets (index.html:781).
+webgl	ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)
+browser	HeadlessChrome/156.0.8078.4
+console	play	2059	[.WebGL-0x7d400407000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+scene	play	0	title
+scene	play	1	play
+digits	log	bold 20px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 38px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 24px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 36px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 26px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 18px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 22px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+digits	log	bold 28px "Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif	tabular	0
+measure	step-time	play	0.025	1.000	452
+lane	play	stop	7.5	626
+console	play	0	[.WebGL-0x7d400407000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels
+console	play	0	[.WebGL-0x7d400407000]GL Driver Message (OpenGL, Performance, GL_CLOSE_PATH_NV, High): GPU stall due to ReadPixels (this message will no longer repeat)
+uncaught	play	0
+text	play	canvas	33,26,110,50	42.0	17.59	inside	第 1 局
+text	play	canvas	127,33,150,49	27.0	7.20	inside	/ 9
+text	play	canvas	33,62,207,83	31.5	12.14	inside	需要 2 分　已得 0
+text	play	canvas	33,97,43,111	27.0	12.22	inside	B
+text	play	canvas	33,121,42,135	27.0	12.22	inside	S
+text	play	canvas	32,145,46,159	27.0	12.22	inside	O
+text	play	canvas	32,176,147,192	24.0	14.91	inside	投手　閃電 阿翔
+text	play	canvas	1019,28,1113,51	36.0	17.59	inside	社區球場
+text	play	canvas	1019,67,1153,82	22.5	12.22	inside	一般球場：先抓手感
+text	play	canvas	1194,670,1256,691	31.5	18.32	inside	總分 0
+text	play	canvas	481,612,799,632	30.0	17.56	inside	把準星移到球會到的地方，點擊揮棒
+text	play	canvas	580,201,702,259	99.0	9.34	inside	好球
+text	play	canvas	586,275,694,301	43.5	16.46	inside	0 壞 1 好
+screen	play	drawn
+shot	play	prototypes/freak-park-slugger/evidence/play.png
+responds	changed	244

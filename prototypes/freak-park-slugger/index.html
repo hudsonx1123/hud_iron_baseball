@@ -1,0 +1,1323 @@
+<!doctype html>
+<!-- PROTOTYPE - NOT FOR PRODUCTION -->
+<!-- Question: 「讀投手、讀球場、打出去」在每局都變的怪球場裡，能不能讓人想再挑戰一局？ -->
+<!-- Date: 2026-12-04 -->
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Freak Park Slugger</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10151c; overflow: hidden; }
+  body { font-variant-numeric: tabular-nums; }
+  canvas { display: block; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+  #game { cursor: none; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="game"></canvas>
+<script src="vendor/three.js"></script>
+<script src="config.js"></script>
+<script>
+'use strict';
+// Freak Park Slugger: a 3D batting roguelite. Each inning is a new freak park and a new game
+// situation; score the runs it asks for before three outs, then pick an ability card.
+
+// ---- Built to be checked ----------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const tune = new Proxy({}, { get: (_, k) => CONFIG[k].value }); // live: tune.speed is CONFIG.speed.value
+const STEP = 1 / 60;            // simulation step in seconds; motion is per second, never per frame
+const W = 1280, H = 720;        // logical size
+const PIXEL = false;
+const FONT = '"Microsoft JhengHei", "Noto Sans TC", "PingFang TC", "Noto Sans CJK TC", sans-serif';
+const TITLE = 'Freak Park Slugger';
+const CONTROLS = [
+  '滑鼠（或方向鍵）：把準星移到球會到的地方',
+  '左鍵（或空白鍵）：揮棒　按住再放開：蓄力強力揮擊',
+  '1 / 2 / 3：選卡　P：暫停　M：靜音',
+];
+const clock = window.GAME_CLOCK || { now: () => performance.now() / 1000 }; // a check may inject one
+const CHEAP = params.get('render') === 'cheap'; // a headless shot or check: 3D draws cheap; players never see it
+let seed;
+function rng() { // mulberry32; every gameplay random call reads this, never Math.random
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+const events = []; // window.game.events: anything the game wants a run to see
+
+// ---- Screen ---------------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const glCanvas = document.getElementById('gl');
+const ctx = canvas.getContext('2d');
+const R3 = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: !CHEAP });
+R3.setPixelRatio(CHEAP ? 0.5 : Math.min(devicePixelRatio || 1, 2));
+R3.shadowMap.enabled = !CHEAP;
+function fit() { // fills the window at any size and pixel ratio
+  const k = Math.min(innerWidth / W, innerHeight / H);
+  const s = k;
+  const r = s * (devicePixelRatio || 1);
+  canvas.width = Math.round(W * r); canvas.height = Math.round(H * r);
+  const cw = Math.round(W * s) + 'px', ch = Math.round(H * s) + 'px';
+  canvas.style.width = cw; canvas.style.height = ch;
+  R3.setSize(Math.round(W * s), Math.round(H * s), false);
+  glCanvas.style.width = cw; glCanvas.style.height = ch;
+  ctx.setTransform(r, 0, 0, r, 0, 0); ctx.imageSmoothingEnabled = true;
+}
+function clear2d() { ctx.clearRect(0, 0, W, H); }
+function text(s, x, y, size, c, align = 'center', weight = 'bold') {
+  ctx.fillStyle = c; ctx.font = `${weight} ${size}px ${FONT}`; ctx.textAlign = align;
+  ctx.textBaseline = 'middle'; ctx.fillText(s, x, y);
+}
+function outlined(s, x, y, size, c, align = 'center', stroke = '#1b1f2a') {
+  ctx.font = `bold ${size}px ${FONT}`; ctx.textAlign = align; ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round'; ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = stroke;
+  ctx.strokeText(s, x, y); ctx.fillStyle = c; ctx.fillText(s, x, y);
+}
+function panel(x, y, w, h, fill = 'rgba(20,26,38,0.82)', r = 12, stroke = null) {
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill();
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2; ctx.stroke(); }
+}
+
+// ---- Input: keys by position (event.code), OS key repeat ignored ------------------------
+const down = new Set(), hit = new Set();
+const pressed = code => hit.has(code); // true for one step after the key goes down
+addEventListener('keydown', e => {
+  startAudio();
+  if (!e.repeat) { down.add(e.code); hit.add(e.code); }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => down.delete(e.code));
+addEventListener('blur', () => { down.clear(); mouse.down = false; });
+// The mouse: position in logical pixels, the left button acts as Space.
+const mouse = { x: W / 2, y: H / 2, down: false, clicked: false, moved: false };
+function toLogical(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H };
+}
+canvas.addEventListener('pointermove', e => { const p = toLogical(e); mouse.x = p.x; mouse.y = p.y; mouse.moved = true; mouse.hover = true; });
+canvas.addEventListener('pointerdown', e => {
+  startAudio(); const p = toLogical(e); mouse.x = p.x; mouse.y = p.y;
+  if (e.button === 0) { mouse.down = true; mouse.clicked = true; }
+});
+addEventListener('pointerup', e => { if (e.button === 0) mouse.down = false; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// ---- Audio: started on first input, mute on M --------------------------------------------
+let audio = null, muted = false;
+function startAudio() {
+  if (!audio) {
+    const ac = window.GAME_AUDIO || new (window.AudioContext || window.webkitAudioContext)(); // a check may inject one
+    const out = ac.createGain(); out.gain.value = muted ? 0 : tune.volume;
+    out.connect(ac.destination);
+    const nb = ac.createBuffer(1, ac.sampleRate, ac.sampleRate), d = nb.getChannelData(0);
+    let s = 12345; for (let i = 0; i < d.length; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; d[i] = s / 0x3fffffff - 1; }
+    audio = { ac, out, noise: nb };
+  }
+  if (audio.ac.state === 'suspended') audio.ac.resume();
+}
+function setMuted(m) { muted = m; if (audio) audio.out.gain.value = m ? 0 : tune.volume; }
+addEventListener('tune', () => setMuted(muted));
+function tone(freq, dur, type = 'square', vol = 0.3, slide = 0, delay = 0) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime + delay, o = audio.ac.createOscillator(), g = audio.ac.createGain();
+  o.type = type; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(20, freq + slide), t + dur);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+  o.connect(g).connect(audio.out); o.start(t); o.stop(t + dur);
+}
+function noise(dur, vol, filter = 'highpass', freq = 1000, q = 1, attack = 0.002) {
+  if (!audio || muted) return;
+  const t = audio.ac.currentTime, src = audio.ac.createBufferSource(), f = audio.ac.createBiquadFilter(), g = audio.ac.createGain();
+  src.buffer = audio.noise; f.type = filter; f.frequency.value = freq; f.Q.value = q;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  src.connect(f).connect(g).connect(audio.out); src.start(t); src.stop(t + dur + 0.05);
+}
+const sfx = {
+  crack(perfect) { noise(0.08, 0.9, 'highpass', 2500); tone(1900, 0.06, 'square', 0.25);
+    if (perfect) { tone(880, 0.25, 'triangle', 0.3); tone(1320, 0.3, 'triangle', 0.25, 0, 0.03); } },
+  whiff() { noise(0.22, 0.35, 'bandpass', 600, 0.8, 0.06); },
+  pop() { tone(140, 0.12, 'sine', 0.5, -60); noise(0.05, 0.4, 'lowpass', 900); },
+  release() { noise(0.18, 0.15, 'bandpass', 1500, 2, 0.05); },
+  cheer() { noise(1.6, 0.5, 'bandpass', 900, 0.4, 0.3); [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.3, 'square', 0.15, 0, i * 0.09)); },
+  out() { tone(330, 0.15, 'square', 0.2); tone(220, 0.25, 'square', 0.2, 0, 0.14); },
+  good() { tone(660, 0.12, 'triangle', 0.25); tone(990, 0.2, 'triangle', 0.25, 0, 0.1); },
+  wall(spring) { if (spring) tone(180, 0.35, 'sawtooth', 0.25, 500); else tone(90, 0.2, 'square', 0.3, -30); },
+  pick() { [784, 988, 1175].forEach((f, i) => tone(f, 0.18, 'triangle', 0.2, 0, i * 0.06)); },
+  hum(level) { tone(200 + level * 400, 0.09, 'sawtooth', 0.06); },
+};
+
+// ---- Meta progress: tickets and permanent upgrades, kept in the browser --------------------
+const META_KEY = 'freakpark.meta.v1';
+const UPGRADES = [
+  { id: 'grip', name: '止滑粉', desc: '每級擊球範圍 +6%', max: 3, cost: [6, 12, 18] },
+  { id: 'gym', name: '重訓課表', desc: '每級擊球初速 +4%', max: 3, cost: [6, 12, 18] },
+  { id: 'scout', name: '球探報告', desc: '每局多一張卡可選', max: 1, cost: [20] },
+];
+let meta = { tickets: 0, lv: { grip: 0, gym: 0, scout: 0 } };
+try { const m = JSON.parse(localStorage.getItem(META_KEY)); if (m && m.lv) meta = { tickets: m.tickets | 0, lv: Object.assign(meta.lv, m.lv) }; } catch (e) { /* storage blocked: play without saving */ }
+function saveMeta() { try { localStorage.setItem(META_KEY, JSON.stringify(meta)); } catch (e) { /* not saved */ } }
+
+// ---- Cards --------------------------------------------------------------------------------
+const CARDS = [
+  { id: 'power', name: '強打握把', desc: '擊球初速 +12%' },
+  { id: 'sweet', name: '大甜蜜點', desc: '擊球範圍 +18%' },
+  { id: 'eye', name: '選球眼', desc: '出手後顯示球種和進壘點', once: true },
+  { id: 'quick', name: '快速蓄力', desc: '蓄力時間 -35%' },
+  { id: 'line', name: '平飛專家', desc: '擊球仰角往 21 度集中' },
+  { id: 'bounce', name: '彈力球', desc: '撞到普通全壘打牆彈得更遠' },
+  { id: 'moon', name: '月球漫步', desc: '低重力球場：初速 +18%' },
+  { id: 'tail', name: '順風耳', desc: '逆風對你的球影響 -60%' },
+  { id: 'slow', name: '慢動作', desc: '所有投球速度 -7%' },
+  { id: 'out', name: '第四出局', desc: '每局多一個出局數', once: true },
+  { id: 'wheels', name: '飛毛腿', desc: '跑壘時間 -12%，更多長打' },
+  { id: 'dome', name: '穹頂射手', desc: '打到圓頂的球不減速' },
+  { id: 'spring', name: '彈簧騎士', desc: '打到彈簧牆至少二壘安打' },
+  { id: 'heavy', name: '重量球棒', desc: '初速 +22%，擊球範圍 -10%' },
+];
+const cardById = id => CARDS.find(c => c.id === id);
+function count(id) { return state.cards.filter(c => c === id).length; }
+function mods() { // what the held cards and upgrades add up to, read when a value is needed
+  const m = { power: 1, radius: 1, charge: 1, slow: 1, wheels: 1 };
+  m.power *= Math.pow(1.12, count('power')) * Math.pow(1.22, count('heavy')) * (1 + 0.04 * meta.lv.gym);
+  m.radius *= Math.pow(1.18, count('sweet')) * Math.pow(0.9, count('heavy')) * (1 + 0.06 * meta.lv.grip);
+  m.charge *= Math.pow(0.65, count('quick'));
+  m.slow *= Math.pow(0.93, count('slow'));
+  m.wheels *= Math.pow(0.88, count('wheels'));
+  if (state.park && state.park.id === 'lowgrav') m.power *= Math.pow(1.18, count('moon'));
+  return m;
+}
+
+// ---- Parks ----------------------------------------------------------------------------------
+const PARKS = {
+  normal: { id: 'normal', name: '社區球場', rule: '一般球場：先抓手感', sky: 0x8fd3ff, fog: 0xbfe6ff, stands: 0x3f7d4e, seat: 0x2e5e3a, fence: 'pad' },
+  lowgrav: { id: 'lowgrav', name: '月面球場', rule: '低重力：球飛得又高又遠，球也飄', sky: 0x1b1240, fog: 0x2a1d5c, stands: 0x6a3fb5, seat: 0x4b2a8a, fence: 'pad' },
+  wind: { id: 'wind', name: '強風峽谷', rule: '強風：看旗子，風向每幾球就會變', sky: 0xffc98a, fog: 0xffd9a8, stands: 0xd9782b, seat: 0xb05a1c, fence: 'pad' },
+  spring: { id: 'spring', name: '彈簧樂園', rule: '彈簧牆：又高又彈，球會彈回內野', sky: 0x9fe0d0, fog: 0xc4efe4, stands: 0x2f8f8a, seat: 0x226b67, fence: 'spring' },
+  roof: { id: 'roof', name: '泡泡巨蛋', rule: '圓頂：打太高會撞頂彈下來', sky: 0x5d8fd6, fog: 0x8fb5e8, stands: 0x2f5fa8, seat: 0x244a85, fence: 'pad' },
+};
+const PITCHERS = ['火球男 阿強', '慢郎中 老陳', '左撇子 小林', '鐵臂 大熊', '魔術師 阿凱', '颱風眼 小周', '石像 老王', '閃電 阿翔', '終結者 黑哥', '月光 小美', '風車 阿龍', '冰山 老吳'];
+const PITCH_TYPES = { // break in metres at the plate (x, y), speed factor, name
+  fast: { name: '直球', bx: 0, by: 0.08, k: 1.0, color: '#ffffff' },
+  curve: { name: '曲球', bx: -0.22, by: -0.55, k: 0.78, color: '#7fd0ff' },
+  slider: { name: '滑球', bx: -0.45, by: -0.15, k: 0.86, color: '#ffd166' },
+  change: { name: '變速球', bx: 0.12, by: -0.3, k: 0.8, color: '#ff9fb2' },
+};
+
+// ---- The field: home plate at the origin, the pitcher toward -z, right field toward +x -------
+const BALL_R = 0.09;
+const BASES = [{ x: 0, z: 0 }, { x: 19.4, z: -19.4 }, { x: 0, z: -38.8 }, { x: -19.4, z: -19.4 }, { x: 0, z: 0 }];
+const MOUND = { x: 0, z: -18.4 };
+const ZONE = { x0: -0.27, x1: 0.27, y0: 0.5, y1: 1.15 };
+const angleOf = (x, z) => Math.atan2(x, -z); // 0 = centre field, + toward right field
+function fenceR(th) { return tune.fence_line + (tune.fence_center - tune.fence_line) * Math.cos(2 * th); }
+function fenceH() { return state.park && state.park.fence === 'spring' ? tune.spring_height : tune.fence_height; }
+const DOME = { cz: -45, r: 115 };
+
+// ---- 3D world ---------------------------------------------------------------------------------
+const V3 = THREE.Vector3;
+const world = new THREE.Scene();
+const cam = new THREE.PerspectiveCamera(50, W / H, 0.1, 900);
+const batCam = new THREE.PerspectiveCamera(50, W / H, 0.1, 900);
+const BAT_POS = new V3(0.45, 1.55, 3.4), BAT_LOOK = new V3(0, 1.2, -18);
+batCam.position.copy(BAT_POS); batCam.lookAt(BAT_LOOK); batCam.updateMatrixWorld();
+const matCache = {};
+function mat(c, extra) {
+  const key = c + (extra ? JSON.stringify(extra) : '');
+  if (!matCache[key]) matCache[key] = new THREE.MeshLambertMaterial(Object.assign({ color: c }, extra || {}));
+  return matCache[key];
+}
+function box(w, h, d, c, x = 0, y = 0, z = 0, parent) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), typeof c === 'object' ? c : mat(c));
+  m.position.set(x, y, z); m.castShadow = !CHEAP; if (parent) parent.add(m); return m;
+}
+function canvasTex(w, h, draw, repeat) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat[0], repeat[1]); }
+  return t;
+}
+const hemi = new THREE.HemisphereLight(0xffffff, 0x4a6b3a, 1.1); world.add(hemi);
+const sun = new THREE.DirectionalLight(0xffffff, 1.7); sun.position.set(-30, 70, 25);
+sun.castShadow = !CHEAP; sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 200 });
+sun.target.position.set(0, 0, -30); world.add(sun, sun.target);
+
+// Grass in two-green stripes, red-clay infield, white bases and chalk.
+const grassTex = canvasTex(256, 256, (g, w, h) => {
+  for (let i = 0; i < 8; i++) { g.fillStyle = i % 2 ? '#5fae4a' : '#6cbd55'; g.fillRect(0, i * h / 8, w, h / 8); }
+}, [14, 14]);
+const ground = new THREE.Mesh(new THREE.CircleGeometry(260, 64), new THREE.MeshLambertMaterial({ map: grassTex }));
+ground.rotation.x = -Math.PI / 2; ground.receiveShadow = !CHEAP; world.add(ground);
+function flat(geo, c, y, x = 0, z = 0, rot = 0) {
+  const m = new THREE.Mesh(geo, mat(c)); m.rotation.x = -Math.PI / 2; m.rotation.z = rot;
+  m.position.set(x, y, z); m.receiveShadow = !CHEAP; world.add(m); return m;
+}
+flat(new THREE.CircleGeometry(26, 48, 0, Math.PI), 0xc86b3c, 0.01, 0, -18.4); // dirt arc behind the bases
+flat(new THREE.PlaneGeometry(31, 31), 0xc86b3c, 0.02, 0, -19.4, Math.PI / 4);
+flat(new THREE.PlaneGeometry(23.5, 23.5), 0x6cbd55, 0.03, 0, -19.4, Math.PI / 4);
+flat(new THREE.CircleGeometry(4, 32), 0xc86b3c, 0.035, 0, 0.3);
+const mound = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 3, 0.25, 24), mat(0xc86b3c)); mound.position.set(MOUND.x, 0.12, MOUND.z); world.add(mound);
+box(0.6, 0.05, 0.15, 0xffffff, MOUND.x, 0.26, MOUND.z);
+const plateShape = new THREE.Shape([[-0.22, 0], [0.22, 0], [0.22, 0.22], [0, 0.43], [-0.22, 0.22]].map(p => new THREE.Vector2(p[0], p[1])));
+flat(new THREE.ShapeGeometry(plateShape), 0xffffff, 0.045, 0, -0.22, Math.PI);
+for (let i = 1; i <= 3; i++) box(0.4, 0.08, 0.4, 0xffffff, BASES[i].x, 0.06, BASES[i].z).rotation.y = Math.PI / 4;
+for (const s of [-1, 1]) { // foul lines and batter's boxes
+  const L = tune.fence_line + 1; const l = box(0.08, 0.02, L, 0xffffff, s * L / 2 * Math.SQRT1_2, 0.04, -L / 2 * Math.SQRT1_2); l.rotation.y = -s * Math.PI / 4;
+  for (const z of [-0.9, 0.9]) box(1.2, 0.02, 0.05, 0xffffff, s * 0.85, 0.045, z);
+  for (const x of [0.35, 1.35]) box(0.05, 0.02, 1.8, 0xffffff, s * x, 0.045, 0);
+}
+
+// The park: fence, stands with a crowd, and each freak park's own pieces.
+const park = new THREE.Group(); world.add(park);
+const padTex = canvasTex(64, 64, (g, w, h) => { g.fillStyle = '#1f5e3b'; g.fillRect(0, 0, w, h); g.fillStyle = '#2a7a4d'; g.fillRect(0, 0, w, 6); g.fillStyle = '#ffffff'; g.fillRect(0, h - 4, w, 2); });
+const springTex = canvasTex(128, 128, (g, w, h) => {
+  g.fillStyle = '#ffd21f'; g.fillRect(0, 0, w, h); g.fillStyle = '#1b1b1b';
+  for (let i = -4; i < 8; i++) { g.beginPath(); g.moveTo(i * 32, 0); g.lineTo(i * 32 + 16, 0); g.lineTo(i * 32 + 16 + h, h); g.lineTo(i * 32 + h, h); g.fill(); }
+}, [1, 1]);
+const fenceMatPad = new THREE.MeshLambertMaterial({ map: padTex });
+const fenceMatSpring = new THREE.MeshLambertMaterial({ map: springTex, emissive: 0x332800 });
+const fenceSegs = [], standSegs = [], springCoils = [];
+const SEGS = 36;
+for (let i = 0; i < SEGS; i++) {
+  const t0 = -Math.PI / 4 + (i / SEGS) * Math.PI / 2, t1 = -Math.PI / 4 + ((i + 1) / SEGS) * Math.PI / 2, tm = (t0 + t1) / 2;
+  const r0 = fenceR(t0), r1 = fenceR(t1), rm = fenceR(tm);
+  const p0 = { x: Math.sin(t0) * r0, z: -Math.cos(t0) * r0 }, p1 = { x: Math.sin(t1) * r1, z: -Math.cos(t1) * r1 };
+  const len = Math.hypot(p1.x - p0.x, p1.z - p0.z) + 0.15, rot = -Math.atan2(p1.z - p0.z, p1.x - p0.x);
+  const f = new THREE.Mesh(new THREE.BoxGeometry(len, 1, 0.5), fenceMatPad);
+  f.position.set((p0.x + p1.x) / 2, 0.5, (p0.z + p1.z) / 2); f.rotation.y = rot; f.castShadow = !CHEAP; park.add(f); fenceSegs.push(f);
+  for (let k = 0; k < 3; k++) { // stepped stands behind the fence
+    const rr = rm + 3 + k * 4.5, hh = 3.2 + k * 2.6;
+    const s = new THREE.Mesh(new THREE.BoxGeometry(len * rr / rm + 0.3, hh, 4.5), mat(0x3f7d4e));
+    s.position.set(Math.sin(tm) * rr, hh / 2, -Math.cos(tm) * rr); s.rotation.y = rot; park.add(s); standSegs.push(s);
+  }
+  if (i % 4 === 2) { // spring coils behind the spring wall
+    const coil = new THREE.Group();
+    for (let k = 0; k < 5; k++) { const t = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.09, 6, 14), mat(0xb8c2cc)); t.rotation.x = Math.PI / 2; t.position.y = 0.6 + k * 0.95; coil.add(t); }
+    coil.position.set(Math.sin(tm) * (rm + 1.2), 0, -Math.cos(tm) * (rm + 1.2)); park.add(coil); springCoils.push(coil);
+  }
+}
+for (const s of [-1, 1]) { // foul poles
+  const R = fenceR(Math.PI / 4); const p = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 16, 8), mat(0xffd21f));
+  p.position.set(s * R * Math.SQRT1_2, 8, -R * Math.SQRT1_2); park.add(p);
+}
+// The crowd: little block people on the stands, one draw call.
+const CROWD_N = CHEAP ? 260 : 900;
+const crowdGeo = new THREE.BoxGeometry(0.7, 1.1, 0.5);
+const crowd = new THREE.InstancedMesh(crowdGeo, new THREE.MeshLambertMaterial(), CROWD_N);
+{
+  const m4 = new THREE.Matrix4(), col = new THREE.Color(); let s = 99;
+  const r = () => { s = (s * 16807) % 2147483647; return s / 2147483647; }; // decor only: not gameplay
+  const shirts = [0xff6b6b, 0xffd166, 0x4ecdc4, 0xffffff, 0x5c7cfa, 0xf783ac, 0xff922b];
+  for (let i = 0; i < CROWD_N; i++) {
+    const th = -Math.PI / 4 + r() * Math.PI / 2, k = Math.floor(r() * 3), rr = fenceR(th) + 3 + k * 4.5 + (r() - 0.5) * 2.5;
+    m4.makeRotationY(-th); m4.setPosition(Math.sin(th) * rr, 3.2 + k * 2.6 + 0.55, -Math.cos(th) * rr);
+    crowd.setMatrixAt(i, m4); crowd.setColorAt(i, col.setHex(shirts[Math.floor(r() * shirts.length)]));
+  }
+}
+park.add(crowd);
+// Low gravity: stars and two planets. Wind: flags on poles. Roof: a glass bubble dome.
+const stars = new THREE.Points(new THREE.BufferGeometry(), new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false }));
+{ const pts = []; let s = 7; const r = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
+  for (let i = 0; i < 500; i++) { const a = r() * Math.PI * 2, e = 0.08 + r() * 1.3; pts.push(Math.cos(a) * Math.cos(e) * 600, Math.sin(e) * 600, Math.sin(a) * Math.cos(e) * 600); }
+  stars.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); }
+const planets = new THREE.Group();
+{ const p1 = new THREE.Mesh(new THREE.SphereGeometry(40, 24, 16), new THREE.MeshBasicMaterial({ color: 0xff9f6b })); p1.position.set(-180, 160, -420);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(64, 5, 4, 48), new THREE.MeshBasicMaterial({ color: 0xffd8a8 })); ring.position.copy(p1.position); ring.rotation.set(1.2, 0.3, 0);
+  const p2 = new THREE.Mesh(new THREE.SphereGeometry(16, 20, 12), new THREE.MeshBasicMaterial({ color: 0x9be7ff })); p2.position.set(220, 120, -380);
+  planets.add(p1, ring, p2); }
+const lowgravSet = new THREE.Group(); lowgravSet.add(stars, planets); world.add(lowgravSet);
+const flags = [];
+const windSet = new THREE.Group(); world.add(windSet);
+for (let i = 0; i < 9; i++) {
+  const th = -Math.PI / 4 + (i + 0.5) / 9 * Math.PI / 2, rr = fenceR(th) + 14;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 9, 6), mat(0xeeeeee)); pole.position.set(Math.sin(th) * rr, 13, -Math.cos(th) * rr); windSet.add(pole);
+  const fl = new THREE.Group(); fl.position.set(pole.position.x, 16.5, pole.position.z);
+  const cloth = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 1.6, 6, 1), new THREE.MeshLambertMaterial({ color: 0xff7a1a, side: THREE.DoubleSide }));
+  cloth.position.x = 1.6; fl.add(cloth); windSet.add(fl); flags.push({ g: fl, cloth });
+}
+const roofSet = new THREE.Group(); world.add(roofSet);
+{ const geo = new THREE.SphereGeometry(DOME.r, 40, 16, 0, Math.PI * 2, 0, Math.PI / 2);
+  const glass = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color: 0x9fd4ff, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }));
+  const ribs = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xdff2ff, wireframe: true, transparent: true, opacity: 0.35 }));
+  roofSet.add(glass, ribs); roofSet.position.z = DOME.cz; }
+
+function setPark(id) {
+  const p = PARKS[id]; state.park = p;
+  world.background = new THREE.Color(p.sky); world.fog = new THREE.Fog(p.fog, 160, 520);
+  for (const s of standSegs) s.material = mat(p.stands);
+  const h = fenceH();
+  for (const f of fenceSegs) { f.material = p.fence === 'spring' ? fenceMatSpring : fenceMatPad; f.scale.y = h; f.position.y = h / 2; }
+  for (const c of springCoils) c.visible = p.fence === 'spring';
+  lowgravSet.visible = id === 'lowgrav'; windSet.visible = id === 'wind';
+  roofSet.visible = id === 'roof'; roofSet.scale.set(1, tune.roof_height / DOME.r, 1);
+  hemi.intensity = id === 'lowgrav' ? 0.75 : 1.1; hemi.color.setHex(id === 'lowgrav' ? 0xb9a8ff : id === 'wind' ? 0xffe2c0 : 0xffffff);
+}
+
+// ---- Figures: block people with a head, a cap, arms and legs --------------------------------
+const SKIN = [0xf1c27d, 0xe0ac69, 0xc68642, 0x8d5524];
+function limbBetween(a, b, thick, material) { // a box from point a to point b, in its parent's space
+  const d = new V3().subVectors(b, a), len = d.length();
+  const m = new THREE.Mesh(new THREE.BoxGeometry(thick, thick, len), material);
+  m.position.copy(a).addScaledVector(d, 0.5); m.quaternion.setFromUnitVectors(new V3(0, 0, 1), d.normalize()); m.castShadow = !CHEAP;
+  return m;
+}
+function makePerson(o) {
+  const g = new THREE.Group(), u = {};
+  const hip = new THREE.Group(); hip.position.y = 0.9; g.add(hip); u.hip = hip;
+  for (const side of [-1, 1]) {
+    const leg = new THREE.Group(); leg.position.set(side * 0.12, 0, 0); hip.add(leg);
+    box(0.17, 0.62, 0.2, o.pants, 0, -0.31, 0, leg);
+    box(0.16, 0.26, 0.18, o.socks || o.pants, 0, -0.73, 0, leg);
+    box(0.18, 0.1, 0.3, 0x222222, 0, -0.86, 0.05, leg);
+    u[side < 0 ? 'legL' : 'legR'] = leg;
+  }
+  const torso = new THREE.Group(); hip.add(torso); u.torso = torso;
+  box(0.46, 0.62, 0.28, o.shirt, 0, 0.31, 0, torso);
+  box(0.47, 0.07, 0.29, o.trim || 0x222222, 0, 0.03, 0, torso);
+  if (o.number) box(0.2, 0.22, 0.02, o.trim || 0xffffff, 0, 0.36, -0.15, torso);
+  if (o.chest) box(0.44, 0.5, 0.08, 0x555b66, 0, 0.32, 0.17, torso);
+  if (!o.noArms) for (const side of [-1, 1]) {
+    const arm = new THREE.Group(); arm.position.set(side * 0.3, 0.56, 0); torso.add(arm);
+    box(0.13, 0.36, 0.14, o.shirt, 0, -0.16, 0, arm);
+    box(0.11, 0.26, 0.12, o.skin, 0, -0.45, 0, arm);
+    if (o.glove && side < 0) box(0.2, 0.24, 0.12, 0x8b5a2b, 0, -0.62, 0.03, arm);
+    else box(0.1, 0.1, 0.1, o.skin, 0, -0.62, 0, arm);
+    u[side < 0 ? 'armL' : 'armR'] = arm;
+  }
+  const head = new THREE.Group(); head.position.y = 0.78; torso.add(head); u.head = head;
+  box(0.26, 0.28, 0.26, o.skin, 0, 0, 0, head);
+  box(0.05, 0.05, 0.02, 0x1b1b1b, -0.06, 0.03, 0.13, head); box(0.05, 0.05, 0.02, 0x1b1b1b, 0.06, 0.03, 0.13, head);
+  if (o.helmet) {
+    box(0.31, 0.17, 0.31, o.cap, 0, 0.12, -0.01, head); box(0.3, 0.03, 0.12, o.cap, 0, 0.05, 0.19, head);
+    box(0.05, 0.16, 0.14, o.cap, 0.17, -0.02, 0, head);
+  } else {
+    box(0.29, 0.1, 0.29, o.cap, 0, 0.17, 0, head); box(0.26, 0.03, 0.16, o.cap, 0, 0.13, 0.2, head);
+  }
+  if (o.mask) { box(0.3, 0.3, 0.04, 0x333333, 0, -0.01, 0.15, head); box(0.3, 0.03, 0.05, 0x777777, 0, -0.05, 0.17, head); }
+  g.userData = u; return g;
+}
+const TEAM_US = { shirt: 0xf6f1e4, pants: 0xf6f1e4, socks: 0xd7263d, trim: 0xd7263d, cap: 0xd7263d, number: true };
+const TEAM_THEM = { shirt: 0x1f8a8a, pants: 0xe8e8e8, socks: 0x1f8a8a, trim: 0xff8c1a, cap: 0xff8c1a, number: true, glove: true };
+function makeBatter() {
+  const g = makePerson(Object.assign({}, TEAM_US, { skin: SKIN[1], helmet: true, noArms: true }));
+  const pivot = new THREE.Group(); pivot.position.set(0, 0.48, 0.05); g.userData.torso.add(pivot);
+  const hands = new V3(0, -0.06, 0.34);
+  for (const sx of [-0.22, 0.22]) pivot.add(limbBetween(new V3(sx, 0.06, 0), hands, 0.12, mat(TEAM_US.shirt)));
+  const tilt = new THREE.Group(); tilt.position.copy(hands); pivot.add(tilt);
+  const batGeo = new THREE.CylinderGeometry(0.05, 0.022, 0.86, 10); batGeo.rotateX(Math.PI / 2); batGeo.translate(0, 0, 0.5);
+  const batMat = new THREE.MeshLambertMaterial({ color: 0xc8935a, emissive: 0x000000 });
+  const bat = new THREE.Mesh(batGeo, batMat); bat.castShadow = !CHEAP; tilt.add(bat);
+  box(0.12, 0.12, 0.12, SKIN[1], 0, 0, 0.02, tilt);
+  Object.assign(g.userData, { pivot, tilt, bat, batMat });
+  return g;
+}
+function makeRunner() { return makePerson(Object.assign({}, TEAM_US, { skin: SKIN[2], helmet: true })); }
+function makeFielder(i) { return makePerson(Object.assign({}, TEAM_THEM, { skin: SKIN[i % 4] })); }
+function makePitcher() { return makePerson(Object.assign({}, TEAM_THEM, { skin: SKIN[0], shirt: 0x17706f })); }
+function makeCatcher() {
+  const g = makePerson(Object.assign({}, TEAM_THEM, { skin: SKIN[3], chest: true, mask: true, helmet: true }));
+  crouch(g); return g;
+}
+function crouch(g) { const u = g.userData; u.hip.position.y = 0.5; u.legL.rotation.x = -1.35; u.legR.rotation.x = -1.35; u.torso.rotation.x = 0.15; if (u.armL) { u.armL.rotation.x = -1.2; } }
+function face(o, x, z) { o.rotation.y = Math.atan2(x - o.position.x, z - o.position.z); }
+function runPose(g, ph, amt = 1) {
+  const u = g.userData, s = Math.sin(ph) * 0.9 * amt;
+  u.legL.rotation.x = s; u.legR.rotation.x = -s;
+  if (u.armL) { u.armL.rotation.x = -s; u.armR.rotation.x = s; }
+  u.torso.rotation.x = 0.25 * amt; u.hip.position.y = 0.9 + Math.abs(Math.cos(ph)) * 0.05 * amt;
+}
+function readyPose(g, t) {
+  const u = g.userData; u.legL.rotation.x = -0.25; u.legR.rotation.x = 0.25; u.hip.position.y = 0.84 + Math.sin(t * 3) * 0.01;
+  u.torso.rotation.x = 0.35; if (u.armL) { u.armL.rotation.x = -0.6; u.armR.rotation.x = -0.4; }
+}
+
+const batter = makeBatter(); batter.position.set(-0.85, 0, 0.15); batter.rotation.y = Math.PI / 2; world.add(batter);
+const pitcher = makePitcher(); pitcher.position.set(MOUND.x, 0.25, MOUND.z); world.add(pitcher);
+const catcher = makeCatcher(); catcher.position.set(0, 0, 1.25); catcher.rotation.y = Math.PI; world.add(catcher);
+const FIELD_SPOTS = [
+  { name: '一壘手', x: 21, z: -25 }, { name: '二壘手', x: 9, z: -37 }, { name: '游擊手', x: -9, z: -37 },
+  { name: '三壘手', x: -21, z: -25 }, { name: '左外野', x: -33, z: -63 }, { name: '中外野', x: 0, z: -75 },
+  { name: '右外野', x: 33, z: -63 },
+];
+const fielders = FIELD_SPOTS.map((s, i) => {
+  const fig = makeFielder(i); fig.position.set(s.x, 0, s.z); face(fig, 0, 0); world.add(fig);
+  return { name: s.name, home: { x: s.x, z: s.z }, fig, ph: i };
+});
+const pitcherFielder = { name: '投手', home: { x: MOUND.x, z: MOUND.z + 1 }, fig: pitcher, ph: 0, isPitcher: true };
+const runnerFigs = [0, 1, 2, 3].map(() => { const r = makeRunner(); r.visible = false; world.add(r); return r; });
+
+// The ball, its chalk trail, its blob shadow and the landing mark.
+const ball = new THREE.Group();
+{ const core = new THREE.Mesh(new THREE.SphereGeometry(BALL_R, 16, 12), new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x222222 }));
+  const seam = new THREE.Mesh(new THREE.TorusGeometry(BALL_R * 0.98, 0.012, 4, 20), mat(0xd7263d)); seam.rotation.y = 0.6;
+  const seam2 = seam.clone(); seam2.rotation.set(Math.PI / 2, 0, 0.6); ball.add(core, seam, seam2); }
+world.add(ball);
+const TRAIL_N = 48;
+const trailGeo = new THREE.BufferGeometry(); trailGeo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(TRAIL_N * 3), 3));
+const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 })); trail.frustumCulled = false; world.add(trail);
+const trailPts = [];
+const ballShadow = new THREE.Mesh(new THREE.CircleGeometry(0.22, 16), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }));
+ballShadow.rotation.x = -Math.PI / 2; world.add(ballShadow);
+const landMark = new THREE.Group();
+for (const r of [Math.PI / 4, -Math.PI / 4]) { const b = box(2.2, 0.03, 0.3, 0xffffff); b.rotation.y = r; b.castShadow = false; landMark.add(b); }
+landMark.visible = false; world.add(landMark);
+function trailPush(p) { trailPts.push(p.x, p.y, p.z); while (trailPts.length > TRAIL_N * 3) trailPts.splice(0, 3); }
+function trailClear() { trailPts.length = 0; }
+function trailDraw() {
+  const a = trailGeo.attributes.position.array, n = trailPts.length / 3;
+  for (let i = 0; i < TRAIL_N; i++) { const j = Math.min(i, n - 1) * 3; a[i * 3] = trailPts[j] || 0; a[i * 3 + 1] = trailPts[j + 1] || -5; a[i * 3 + 2] = trailPts[j + 2] || 0; }
+  trailGeo.attributes.position.needsUpdate = true; trail.visible = n > 1;
+}
+
+// ---- Scenes ---------------------------------------------------------------------------------
+let scene, state;
+function reset() {
+  seed = Number(params.get('seed')) || CONFIG.seed;
+  state = {
+    phase: 'intro', pt: 0, t: 0, score: 0, gained: '', inning: 0, cards: [], hrs: 0, hits: 0, cleared: 0, tickets: 0, need: 2, runsInning: 0, outs: 0, balls: 0, strikes: 0,
+    bases: [false, false, false], deficit: 1, pitcherName: '', pitches: 0, wind: { x: 0, z: 0 },
+    reticle: { x: 0, y: 0.82 }, charge: 0, holdT: 0, holding: false, swingT: -1, swing: null,
+    pitch: null, flight: null, moves: [], msg: '', sub: '', msgColor: '#fff', msgT: 0, hint: '',
+    hintT: 0, freeze: 0, flash: 0, lastPark: '', offer: [], pick: 0, contactCount: 0, chargeTip: false,
+    camShake: 0, park: null,
+  };
+  startInning(Math.max(1, Math.min(tune.innings, Number(params.get('inning')) || 1))); // ?inning=N starts there, for trying a park
+}
+function outsMax() { return tune.outs_per_inning + count('out'); }
+
+function startInning(i) {
+  const s = state; s.inning = i;
+  let pk;
+  if (i === 1) pk = 'normal'; else if (i === 2) pk = 'lowgrav';
+  else if (i === 3) pk = rng() < 0.5 ? 'wind' : 'spring';
+  else { const pool = ['wind', 'spring', 'roof', 'lowgrav', 'normal', 'wind', 'spring', 'roof'].filter(p => p !== s.lastPark); pk = pool[Math.floor(rng() * pool.length)]; }
+  s.lastPark = pk; setPark(pk);
+  if (i === 1) { s.need = 2; s.bases = [false, true, false]; s.outs = 0; }
+  else {
+    s.need = Math.max(1, Math.round(tune.need_base + tune.need_ramp * (i - 2)) + (rng() < tune.need_bump_chance ? 1 : 0));
+    s.bases = [0, 1, 2].map(() => rng() < tune.runner_chance);
+    s.outs = (i >= tune.late_out_from && rng() < tune.late_out_chance) ? 1 : 0;
+  }
+  s.deficit = s.need - 1; s.runsInning = 0; s.balls = 0; s.strikes = 0; s.pitches = 0;
+  s.pitcherName = PITCHERS[Math.floor(rng() * PITCHERS.length)];
+  newWind(); s.phase = 'intro'; s.pt = 0; s.msg = ''; s.moves = []; s.flight = null; s.pitch = null;
+  placeRunners(); resetFielders(); ball.visible = false; landMark.visible = false; trailClear();
+  events.push({ type: 'inning', inning: i, park: pk, need: s.need });
+  if (i === 1) hint('把準星移到球會到的地方，點擊揮棒', 10);
+}
+function newWind() {
+  const s = state;
+  if (s.park.id !== 'wind') { s.wind = { x: 0, z: 0 }; return; }
+  const a = rng() * Math.PI * 2, m = tune.wind_strength * (0.6 + rng() * 0.6);
+  s.wind = { x: Math.sin(a) * m, z: -Math.cos(a) * m };
+}
+function hint(t, sec) { state.hint = t; state.hintT = sec; }
+function placeRunners() {
+  runnerFigs.forEach(r => r.visible = false);
+  let n = 0;
+  state.bases.forEach((on, k) => { if (on) { const r = runnerFigs[n++]; const b = BASES[k + 1]; r.visible = true; r.position.set(b.x - 1.2, 0, b.z + 0.6); face(r, BASES[k + 2].x, BASES[k + 2].z); readyPose(r, 0); } });
+}
+function resetFielders() {
+  for (const f of fielders) { f.fig.position.set(f.home.x, 0, f.home.z); face(f.fig, 0, 0); }
+  pitcher.position.set(MOUND.x, 0.25, MOUND.z); pitcher.rotation.y = 0;
+}
+
+// ---- Pitching ---------------------------------------------------------------------------------
+function choosePitch() {
+  const s = state, i = s.inning;
+  const types = ['fast'];
+  if (i >= tune.curve_from) types.push('curve');
+  if (i >= tune.slider_from) types.push('slider');
+  if (i >= tune.change_from) types.push('change');
+  const type = types[Math.floor(rng() * types.length)], T = PITCH_TYPES[type];
+  let strikeP = tune.strike_chance + (s.balls === 3 ? 0.25 : 0) - (s.strikes === 2 && s.balls < 2 ? 0.15 : 0);
+  let ex, ey;
+  if (rng() < strikeP) { ex = ZONE.x0 + 0.05 + rng() * (ZONE.x1 - ZONE.x0 - 0.1); ey = ZONE.y0 + 0.05 + rng() * (ZONE.y1 - ZONE.y0 - 0.1); }
+  else {
+    const side = Math.floor(rng() * 4), off = 0.1 + rng() * 0.25;
+    ex = ZONE.x0 + rng() * (ZONE.x1 - ZONE.x0); ey = ZONE.y0 + rng() * (ZONE.y1 - ZONE.y0);
+    if (side === 0) ex = ZONE.x0 - off; else if (side === 1) ex = ZONE.x1 + off; else if (side === 2) ey = ZONE.y0 - off; else ey = ZONE.y1 + off;
+  }
+  const speed = tune.pitch_speed * (1 + tune.speed_ramp * (i - 1)) * T.k * mods().slow;
+  const S = new V3(0.35, 1.9, MOUND.z + 1.6);
+  const grav = s.park.id === 'lowgrav' ? 0.6 : 1;
+  const B = new V3(T.bx, T.by < 0 ? T.by * grav : T.by, 0);
+  const dist = S.distanceTo(new V3(ex, ey, 0)), dur = dist / speed;
+  const drift = (s.wind.x || 0) * dur * dur / 2 * tune.wind_pitch_factor;
+  const E = new V3(ex + drift, ey, 0);
+  return { type, T, S, E, B, dur, speed, t: 0, crossed: false, cross: null, done: false, swung: false };
+}
+function pitchPos(p, t) { // the ball's path: aimed at E-B, breaking into E late
+  const u = t / p.dur, A = new V3().subVectors(p.E, p.B).sub(p.S);
+  return new V3(p.S.x + A.x * u + p.B.x * u * u, p.S.y + A.y * u + p.B.y * u * u, p.S.z + A.z * u + p.B.z * u * u);
+}
+const inZone = (x, y) => x >= ZONE.x0 - BALL_R && x <= ZONE.x1 + BALL_R && y >= ZONE.y0 - BALL_R && y <= ZONE.y1 + BALL_R;
+
+// ---- Batting ----------------------------------------------------------------------------------
+function contactRadius(charge) { return tune.contact_radius * mods().radius * (1 - charge * tune.charge_radius_penalty); }
+function tryContact() { // called once the ball is at the plate and a swing is known
+  const s = state, p = s.pitch, sw = s.swing, c = p.cross;
+  const dt = p.crossT - (sw.t + tune.swing_lead);
+  const r = contactRadius(sw.charge), d = Math.hypot(c.x - sw.rx, c.y - sw.ry);
+  events.push({ type: 'swing', dt, d, r });
+  if (Math.abs(dt) > tune.timing_window || d > r) return false;
+  const qT = 1 - Math.abs(dt) / tune.timing_window, qS = 1 - d / r, q = 0.55 * qS + 0.45 * qT;
+  const perfect = qS > tune.perfect_threshold && qT > tune.perfect_threshold;
+  let ang = tune.launch_base + (c.y - sw.ry) / r * tune.launch_spread;
+  if (perfect) ang = ang + (26 - ang) * 0.5;
+  for (let k = 0; k < count('line'); k++) ang = 21 + (ang - 21) * 0.6;
+  let ev = (tune.ev_base + tune.ev_q * q) * mods().power * (1 + sw.charge * tune.charge_power) * (perfect ? 1 + tune.perfect_bonus : 1);
+  const spray = (-dt / tune.timing_window * tune.spray_timing + (c.x - sw.rx) / r * tune.spray_offset) * Math.PI / 180;
+  const a = ang * Math.PI / 180;
+  const v = new V3(Math.sin(spray) * Math.cos(a), Math.sin(a), -Math.cos(spray) * Math.cos(a)).multiplyScalar(ev);
+  const sim = simulate(new V3(c.x, c.y, -0.1), v);
+  const out = analyze(sim, ang);
+  // A hit is called soon after it lands, so a slow roller never keeps the player waiting.
+  let decideAt = out.i, end = out.end;
+  if (out.kind === 'hit' && sim.firstLand >= 0) { decideAt = Math.min(out.i, sim.firstLand + 20); end = Math.min(out.end, decideAt + 75); }
+  s.flight = { sim, out, k: 0, perfect, ev, ang, decided: false, decideAt, end };
+  s.phase = 'flight'; s.pt = 0; s.contactCount++;
+  if (perfect) { s.freeze = tune.hitstop; s.flash = 0.25; s.camShake = 0.25; }
+  sfx.crack(perfect);
+  events.push({ type: 'contact', ev, ang, perfect, kind: out.kind });
+  if (s.inning === 1 && perfect) hint('打中甜蜜點：飛得更遠更直！', 3);
+  return true;
+}
+
+// ---- Ball physics: one deterministic run, replayed by the flight ---------------------------
+function windOnHit() {
+  const w = state.wind; if (!w.x && !w.z) return { x: 0, z: 0 };
+  let x = w.x, z = w.z;
+  if (count('tail') && z > 0) { const k = Math.pow(0.4, count('tail')); z *= k; x *= k; } // a headwind (toward home) blunted
+  return { x, z };
+}
+function simulate(p0, v0) {
+  const S = [], p = p0.clone(), v = v0.clone(), s = state;
+  const g = tune.gravity * (s.park.id === 'lowgrav' ? tune.lowgrav_mult : 1), c = tune.drag, w = windOnHit();
+  const spring = s.park.fence === 'spring', roof = s.park.id === 'roof', fh = fenceH();
+  const wallRest = spring ? tune.spring_rest : Math.min(1, tune.wall_rest + 0.35 * count('bounce'));
+  const roofRest = count('dome') ? 1 : tune.roof_rest, RH = tune.roof_height;
+  let firstLand = -1, hr = -1, wallHit = false, springHit = false, roofHit = false, rolling = false, wallI = -1;
+  for (let i = 0; i < 60 * 14; i++) {
+    if (!rolling) {
+      const sp = v.length();
+      v.x += (w.x - c * sp * v.x) * STEP; v.z += (w.z - c * sp * v.z) * STEP; v.y += (-g - c * sp * v.y) * STEP;
+    }
+    const px = p.x, pz = p.z;
+    p.addScaledVector(v, STEP);
+    if (roof && p.y > 0) { // the dome is an ellipsoid; a ball that reaches it bounces back down
+      const qx = p.x / DOME.r, qy = p.y / RH, qz = (p.z - DOME.cz) / DOME.r;
+      if (qx * qx + qy * qy + qz * qz >= 1) {
+        const n = new V3(qx / DOME.r, qy / RH, qz / DOME.r).normalize(), vn = v.dot(n);
+        if (vn > 0) { v.addScaledVector(n, -(1 + roofRest) * vn); v.multiplyScalar(roofRest < 1 ? 0.92 : 1); }
+        p.addScaledVector(n, -0.3); roofHit = true;
+      }
+    }
+    if (hr < 0) { // the outfield wall: over it is a home run, into it bounces back
+      const r0 = Math.hypot(px, pz), r1 = Math.hypot(p.x, p.z), th = angleOf(p.x, p.z);
+      if (Math.abs(th) <= Math.PI / 4 && p.z < 0) {
+        const R = fenceR(th);
+        if (r0 < R && r1 >= R) {
+          if (p.y > fh) hr = i;
+          else {
+            const n = new V3(p.x / r1, 0, p.z / r1), vn = v.dot(n);
+            v.addScaledVector(n, -(1 + wallRest) * vn); p.x = n.x * (R - 0.3); p.z = n.z * (R - 0.3);
+            if (rolling && Math.abs(vn) * wallRest > 1) { rolling = false; v.y = Math.abs(vn) * 0.2; }
+            wallHit = true; if (spring) springHit = true; if (wallI < 0) wallI = i;
+          }
+        }
+      }
+    }
+    if (p.y <= BALL_R) {
+      if (hr >= 0) { S.push({ x: p.x, y: BALL_R, z: p.z, air: false }); break; }
+      p.y = BALL_R; if (firstLand < 0) firstLand = i;
+      if (!rolling) {
+        if (Math.abs(v.y) * tune.ground_bounce < 1.5) { rolling = true; v.y = 0; }
+        else { v.y = -v.y * tune.ground_bounce; v.x *= tune.ground_friction; v.z *= tune.ground_friction; }
+      }
+    }
+    S.push({ x: p.x, y: p.y, z: p.z, air: p.y > BALL_R + 0.01 });
+    if (rolling) {
+      const sp = Math.hypot(v.x, v.z); if (sp < 0.3) break;
+      const k = Math.max(0, sp - tune.roll_decel * STEP) / sp; v.x *= k; v.z *= k;
+    }
+    if (hr >= 0 && i - hr > 150) break;
+    if (Math.hypot(p.x, p.z) > tune.fence_center + 60) break;
+  }
+  return { S, firstLand, hr, wallHit, springHit, roofHit, wallI };
+}
+function analyze(sim, ang) { // what happens to the batted ball: the deciding sample and the call
+  const S = sim.S, all = fielders.concat([pitcherFielder]);
+  const reachAt = (f, p, i) => Math.hypot(p.x - f.home.x, p.z - f.home.z) <= tune.fielder_speed * Math.max(0, (i + 1) * STEP - tune.fielder_react) + tune.fielder_reach;
+  if (sim.hr >= 0) {
+    const th = angleOf(S[sim.hr].x, S[sim.hr].z);
+    if (Math.abs(th) <= Math.PI / 4) return { kind: 'hr', i: sim.hr, end: S.length - 1 };
+  }
+  const fl = sim.firstLand >= 0 ? sim.firstLand : S.length - 1, L = S[fl];
+  const thL = angleOf(L.x, L.z), landFoul = L.z > 0.3 || Math.abs(thL) > Math.PI / 4;
+  let best = null; // a catch in the air, before the first bounce and before the wall
+  const lastAir = sim.wallI >= 0 ? Math.min(fl, sim.wallI) : fl;
+  for (const f of all) for (let i = 0; i < lastAir; i++) {
+    const p = S[i]; if (p.y > tune.catch_height) continue;
+    if (Math.hypot(p.x, p.z) > fenceR(Math.max(-Math.PI / 4, Math.min(Math.PI / 4, angleOf(p.x, p.z)))) - 0.5) continue;
+    if (reachAt(f, p, i)) { if (!best || i < best.i) best = { i, f }; break; }
+  }
+  if (best) { const p = S[best.i]; return { kind: ang < 15 ? 'lineout' : 'flyout', i: best.i, f: best.f, P: p, depth: Math.hypot(p.x, p.z), end: best.i + 40 }; }
+  if (landFoul) return { kind: 'foul', i: fl, end: Math.min(fl + 40, S.length - 1) };
+  let gb = null; // fielded on the ground
+  for (const f of all) for (let i = fl; i < S.length; i++) {
+    const p = S[i]; if (p.y > 1.6) continue;
+    if (reachAt(f, p, i)) { if (!gb || i < gb.i) gb = { i, f }; break; }
+  }
+  if (!gb) { // the ball stopped somewhere: the nearest fielder runs to it
+    const p = S[S.length - 1]; let bf = null, bt = 1e9;
+    for (const f of all) { const t = tune.fielder_react + Math.max(0, Math.hypot(p.x - f.home.x, p.z - f.home.z) - tune.fielder_reach) / tune.fielder_speed; if (t < bt) { bt = t; bf = f; } }
+    gb = { i: Math.max(S.length - 1, Math.round(bt / STEP)), f: bf };
+  }
+  const P = S[Math.min(gb.i, S.length - 1)], tf = (gb.i + 1) * STEP, wm = mods().wheels;
+  const near = Math.hypot(P.x, P.z) < tune.infield_radius && Math.hypot(L.x, L.z) < tune.infield_radius + 5;
+  if (near) {
+    const tOut = tf + 0.3 + Math.hypot(P.x - BASES[1].x, P.z - BASES[1].z) / tune.throw_speed;
+    if (tOut < tune.run_first * wm) return { kind: 'groundout', i: gb.i, f: gb.f, P, to: 1, end: gb.i + Math.round((0.3 + Math.hypot(P.x - BASES[1].x, P.z - BASES[1].z) / tune.throw_speed) / STEP) + 20 };
+    return { kind: 'hit', bases: 1, infield: true, i: gb.i, f: gb.f, P, to: 1, end: gb.i + 40 };
+  }
+  const total = tf + 0.4 + Math.hypot(P.x - BASES[2].x, P.z - BASES[2].z) / tune.throw_speed;
+  let bases = total >= tune.run_third * wm ? 3 : total >= tune.run_second * wm ? 2 : 1;
+  if (sim.springHit && count('spring')) bases = Math.max(2, bases);
+  return { kind: 'hit', bases, i: gb.i, f: gb.f, P, to: 2, end: gb.i + Math.round((0.4 + Math.hypot(P.x - BASES[2].x, P.z - BASES[2].z) / tune.throw_speed) / STEP) + 20 };
+}
+
+// ---- Results: the count, the bases and the score ---------------------------------------------
+function say(msg, sub, color) { state.msg = msg; state.sub = sub || ''; state.msgColor = color || '#fff'; state.msgT = 0; }
+function advance(n, extraFromSecond) { // every runner moves n bases, the batter to base n
+  const s = state, b = s.bases, nb = [false, false, false], moves = []; let runs = 0;
+  for (let k = 3; k >= 1; k--) if (b[k - 1]) {
+    let dest = k + n + (extraFromSecond && k >= 2 ? 1 : 0);
+    if (dest >= 4) { runs++; dest = 4; } else nb[dest - 1] = true;
+    moves.push({ from: k, to: dest });
+  }
+  if (n >= 4) runs++; else nb[n - 1] = true;
+  moves.push({ from: 0, to: Math.min(n, 4) });
+  s.bases = nb; return { runs, moves };
+}
+function walk() {
+  const s = state, b = s.bases, nb = b.slice(), moves = [{ from: 0, to: 1 }]; let runs = 0;
+  if (b[0]) { if (b[1]) { if (b[2]) { runs++; moves.push({ from: 3, to: 4 }); } nb[2] = true; moves.push({ from: 2, to: 3 }); } nb[1] = true; moves.push({ from: 1, to: 2 }); }
+  nb[0] = true; s.bases = nb; return { runs, moves };
+}
+function scoreRuns(runs, moves, prevBases) {
+  const s = state; s.runsInning += runs; s.score += runs;
+  if (runs) events.push({ type: 'runs', runs });
+  startMoves(moves, prevBases);
+}
+function startMoves(moves, prevBases) { // runner figures run the bases along the moves
+  runnerFigs.forEach(r => r.visible = false);
+  const all = moves.slice(); // runners who stay put are drawn too
+  for (let k = 1; k <= 3; k++) if (prevBases[k - 1] && !all.some(m => m.from === k)) all.push({ from: k, to: k });
+  state.moves = all.slice(0, 4).map((m, i) => ({ ...m, fig: runnerFigs[i] }));
+  for (const m of state.moves) { m.fig.visible = true; }
+  state.moveT = 0;
+}
+function basePathPos(f) { // f from 0 (home) to 4 (home again) along the diamond
+  const k = Math.min(3, Math.floor(f)), u = f - k, a = BASES[k], b = BASES[k + 1];
+  return { x: a.x + (b.x - a.x) * u, z: a.z + (b.z - a.z) * u };
+}
+function endAtBat() { state.balls = 0; state.strikes = 0; }
+function resolve(out) { // the batted ball's call, applied when the play decides it
+  const s = state, prev = s.bases.slice(); let r;
+  switch (out.kind) {
+    case 'hr': r = advance(4); s.hrs++; s.hits++; scoreRuns(r.runs, r.moves, prev); say('全壘打！', `${r.runs} 分打點`, '#ffd21f'); sfx.cheer(); endAtBat(); break;
+    case 'hit': {
+      r = advance(out.bases, out.bases === 1 && !out.infield); s.hits++; scoreRuns(r.runs, r.moves, prev);
+      const names = ['', out.infield ? '內野安打' : '一壘安打', '二壘安打', '三壘安打'];
+      say(names[out.bases], r.runs ? `+${r.runs} 分` : '', '#7dff9a'); sfx.good(); endAtBat(); break;
+    }
+    case 'flyout': case 'lineout': {
+      s.outs++; let runs = 0, moves = [];
+      if (s.outs < outsMax() && s.bases[2] && out.kind === 'flyout' && out.depth > tune.sac_fly_depth) { s.bases[2] = false; runs = 1; moves = [{ from: 3, to: 4 }]; }
+      scoreRuns(runs, moves, prev); placeRunnersAfter(moves);
+      say(out.kind === 'flyout' ? '高飛接殺' : '平飛接殺', runs ? '高飛犧牲打 +1 分' : `${s.outs} 出局`, runs ? '#7dff9a' : '#ff8a8a');
+      runs ? sfx.good() : sfx.out(); endAtBat(); break;
+    }
+    case 'groundout': {
+      s.outs++; let runs = 0; const moves = [];
+      if (s.outs < outsMax()) { // a productive out: the runners move up one
+        const b = s.bases, nb = [false, b[0], b[1]]; if (b[2]) { runs = 1; moves.push({ from: 3, to: 4 }); }
+        if (b[1]) moves.push({ from: 2, to: 3 }); if (b[0]) moves.push({ from: 1, to: 2 }); s.bases = nb;
+      }
+      scoreRuns(runs, moves, prev); placeRunnersAfter(moves);
+      say('滾地出局', runs ? `推進得分 +${runs} 分` : `${s.outs} 出局`, runs ? '#7dff9a' : '#ff8a8a'); runs ? sfx.good() : sfx.out(); endAtBat(); break;
+    }
+    case 'foul':
+      if (s.strikes < 2) s.strikes++;
+      say('界外球', `${s.balls} 壞 ${s.strikes} 好`, '#dddddd'); break;
+  }
+}
+function placeRunnersAfter(moves) { // runners who did not move stay drawn on their bases
+  if (!moves.length) { state.moves = []; placeRunners(); }
+}
+function callPitch(kind) { // a pitch nobody hit: ball, strike, walk or strikeout
+  const s = state, prev = s.bases.slice();
+  if (kind === 'ball') {
+    s.balls++;
+    if (s.balls >= 4) { const r = walk(); scoreRuns(r.runs, r.moves, prev); say('四壞保送', r.runs ? `擠回 ${r.runs} 分` : '', '#7dff9a'); sfx.good(); endAtBat(); }
+    else say('壞球', `${s.balls} 壞 ${s.strikes} 好`, '#9fd4ff');
+  } else {
+    s.strikes++;
+    if (s.strikes >= 3) { s.outs++; say('三振！', `${s.outs} 出局`, '#ff8a8a'); sfx.out(); endAtBat(); }
+    else say(kind === 'swing' ? '揮棒落空' : '好球', `${s.balls} 壞 ${s.strikes} 好`, '#ffb36b');
+  }
+}
+function afterPlay() { // the inning goes on, is won, or is lost
+  const s = state;
+  if (s.runsInning >= s.need) {
+    s.cleared++; const t = tune.tickets_per_inning; s.tickets += t;
+    s.phase = 'clear'; s.pt = 0; say(s.inning === tune.innings ? '九局全數攻下！' : '再見安打！', `攻下第 ${s.inning} 局　球票 +${t}`, '#ffd21f'); sfx.cheer();
+    events.push({ type: 'cleared', inning: s.inning });
+  } else if (s.outs >= outsMax()) {
+    s.phase = 'fail'; s.pt = 0; say('攻勢熄火', `第 ${s.inning} 局沒打回 ${s.need} 分`, '#ff6b6b');
+  } else { s.phase = 'ready'; s.pt = 0; }
+}
+function finishRun(won) {
+  const s = state; s.tickets += s.score * tune.tickets_per_run;
+  meta.tickets += s.tickets; saveMeta();
+  s.gained = won ? `九局通關！總得分 ${s.score}` : `撐到第 ${s.inning} 局　總得分 ${s.score}`;
+  events.push({ type: won ? 'win' : 'lose', score: s.score });
+  scene = won ? 'results' : 'over';
+}
+function offerCards() {
+  const s = state, n = tune.card_choices + meta.lv.scout;
+  const pool = CARDS.filter(c => !(c.once && s.cards.includes(c.id))).map(c => c.id), offer = [];
+  while (offer.length < n && pool.length) offer.push(pool.splice(Math.floor(rng() * pool.length), 1)[0]);
+  s.offer = offer; s.pick = 0; scene = 'cards';
+}
+
+// ---- The play scene: one step ------------------------------------------------------------------
+const ray = new THREE.Raycaster();
+function aimFromMouse() { // the mouse on screen to a point on the plate's plane, through the batting view
+  ray.setFromCamera(new THREE.Vector2(mouse.x / W * 2 - 1, -(mouse.y / H * 2 - 1)), batCam);
+  const o = ray.ray.origin, d = ray.ray.direction; if (Math.abs(d.z) < 1e-4) return;
+  const t = -o.z / d.z; if (t <= 0) return;
+  state.reticle.x = o.x + d.x * t; state.reticle.y = o.y + d.y * t;
+}
+function updatePlay(dt) {
+  const s = state;
+  s.t += dt; s.pt += dt; s.msgT += dt; s.flash = Math.max(0, s.flash - dt); s.camShake = Math.max(0, s.camShake - dt);
+  if (s.hintT > 0) s.hintT -= dt;
+  if (s.freeze > 0) { s.freeze -= dt; return; }
+  const batting = s.phase === 'ready' || s.phase === 'windup' || s.phase === 'pitch';
+  // Aim: the mouse sets it, the arrow keys nudge it.
+  if (batting) {
+    if (mouse.moved) { aimFromMouse(); mouse.moved = false; }
+    const sp = tune.reticle_speed * dt;
+    if (down.has('ArrowLeft') || down.has('KeyA')) s.reticle.x -= sp;
+    if (down.has('ArrowRight') || down.has('KeyD')) s.reticle.x += sp;
+    if (down.has('ArrowUp') || down.has('KeyW')) s.reticle.y += sp;
+    if (down.has('ArrowDown') || down.has('KeyS')) s.reticle.y -= sp;
+    s.reticle.x = Math.max(-0.75, Math.min(0.75, s.reticle.x)); s.reticle.y = Math.max(0.15, Math.min(1.6, s.reticle.y));
+    // Swing: press to load, release to swing; held longer, the swing is charged.
+    const held = down.has('Space') || mouse.down || pressed('Space') || mouse.clicked;
+    if (held && s.swingT < 0) {
+      if (!s.holding) { s.holding = true; s.holdT = 0; }
+      s.holdT += dt;
+      const ct = tune.charge_time * mods().charge;
+      s.charge = Math.min(1, Math.max(0, (s.holdT - tune.tap_time) / ct));
+      if (s.charge > 0 && Math.floor(s.holdT / 0.12) !== Math.floor((s.holdT - dt) / 0.12)) sfx.hum(s.charge);
+    }
+    const released = s.holding && !(down.has('Space') || mouse.down);
+    if (released && s.swingT < 0) {
+      s.holding = false; s.swingT = 0;
+      s.swing = { t: s.phase === 'pitch' ? s.pitch.t : -99, charge: s.charge, rx: s.reticle.x, ry: s.reticle.y };
+      if (s.phase === 'pitch' && !s.pitch.crossed) s.pitch.swung = true;
+      else if (s.phase === 'pitch' && s.pitch.crossed && s.pitch.t - s.pitch.crossT < tune.timing_window - tune.swing_lead) s.pitch.swung = true;
+    }
+  }
+  mouse.clicked = false;
+  if (s.swingT >= 0) { s.swingT += dt; if (s.swingT > tune.swing_time + 0.35) { s.swingT = -1; s.charge = 0; } }
+
+  switch (s.phase) {
+    case 'intro':
+      if (s.pt > tune.intro_time || (s.pt > 0.4 && (pressed('Space') || pressed('Enter')))) { s.phase = 'ready'; s.pt = 0; s.holding = false; s.charge = 0; }
+      break;
+    case 'ready':
+      landMark.visible = s.pt < 0.6 && landMark.visible;
+      if (s.pt > tune.between_time) {
+        if (s.park.id === 'wind' && s.pitches > 0 && s.pitches % tune.wind_change_pitches === 0 && !s.windShifted) { newWind(); s.windShifted = true; say('風向變了！', '', '#ffb36b'); }
+        s.phase = 'windup'; s.pt = 0; s.pitch = choosePitch(); s.moves = []; placeRunners(); resetFielders(); batter.visible = true; landMark.visible = false;
+      }
+      break;
+    case 'windup':
+      if (s.pt >= tune.windup_time) { s.phase = 'pitch'; s.pt = 0; s.pitches++; s.windShifted = false; ball.visible = true; trailClear(); sfx.release(); }
+      break;
+    case 'pitch': {
+      const p = s.pitch; p.t += dt;
+      const pos = pitchPos(p, Math.min(p.t, p.dur * 1.12));
+      ball.position.copy(pos); trailPush(pos);
+      if (!p.crossed && p.t >= p.dur) { p.crossed = true; p.crossT = p.dur; p.cross = pitchPos(p, p.dur); }
+      if (p.crossed && !p.done) {
+        if (p.swung && s.swing) {
+          p.done = true;
+          if (!tryContact()) { sfx.whiff(); p.result = 'swing'; }
+          else break;
+        } else if (p.t - p.crossT > tune.timing_window) { p.done = true; p.result = inZone(p.cross.x, p.cross.y) ? 'strike' : 'ball'; }
+      }
+      if (p.done && p.t >= p.dur * 1.12) {
+        sfx.pop(); ball.visible = false; callPitch(p.result);
+        if (s.inning === 1 && s.pitches === 3 && !s.chargeTip) { hint('按住左鍵（或空白鍵）再放開：蓄力強力揮擊，但擊球範圍變小', 5); s.chargeTip = true; }
+        s.phase = 'call'; s.pt = 0;
+      }
+      break;
+    }
+    case 'call':
+      if (s.pt >= tune.call_time) afterPlay();
+      break;
+    case 'flight': updateFlight(dt); break;
+    case 'result':
+      if (s.pt >= tune.result_time) { s.moves = []; placeRunners(); afterPlay(); }
+      break;
+    case 'clear':
+      if (s.pt >= 2.4) { if (s.inning >= tune.innings) finishRun(true); else offerCards(); }
+      break;
+    case 'fail':
+      if (s.pt >= 2.0) finishRun(false);
+      break;
+  }
+  // Runners move along the bases after a hit, a walk or a productive out.
+  if (s.moves.length) {
+    s.moveT += dt; const u = Math.min(1, s.moveT / tune.run_anim);
+    for (const m of s.moves) {
+      const f = m.from + (m.to - m.from) * u, p = basePathPos(f);
+      m.fig.position.set(p.x, 0, p.z); const q = basePathPos(Math.min(4, f + 0.05)); face(m.fig, q.x, q.z);
+      if (u < 1) runPose(m.fig, s.t * 14); else readyPose(m.fig, s.t);
+      if (u >= 1 && m.to >= 4) m.fig.visible = false;
+    }
+  }
+}
+function updateFlight(dt) {
+  const s = state, F = s.flight, S = F.sim.S, o = F.out;
+  F.k++;
+  const k = F.k;
+  // The ball: the simulated path, then in the glove, then thrown in.
+  if (o.f && k > o.i && o.kind !== 'hr' && o.kind !== 'foul') {
+    const P = S[Math.min(o.i, S.length - 1)];
+    if (o.to) {
+      const tb = BASES[o.to], dist = Math.hypot(tb.x - P.x, tb.z - P.z), dur = 0.3 + dist / tune.throw_speed, u = Math.min(1, ((k - o.i) * STEP) / dur);
+      ball.position.set(P.x + (tb.x - P.x) * u, 1.2 + Math.sin(u * Math.PI) * dist * 0.06, P.z + (tb.z - P.z) * u);
+    } else ball.position.set(o.f.fig.position.x, 2.2, o.f.fig.position.z);
+  } else {
+    const p = S[Math.min(k, S.length - 1)]; ball.position.set(p.x, p.y, p.z);
+  }
+  trailPush(ball.position);
+  if (F.sim.firstLand >= 0 && k === F.sim.firstLand) { landMark.position.set(S[k].x, 0.05, S[k].z); landMark.visible = true; }
+  if (F.sim.wallI >= 0 && k === F.sim.wallI) sfx.wall(F.sim.springHit);
+  // The fielders: the one who makes the play runs to it; the rest drift toward the ball.
+  const all = fielders.concat([pitcherFielder]);
+  for (const f of all) {
+    if (f.isPitcher && f !== o.f) continue;
+    let tx, tz, spd = tune.fielder_speed;
+    if (f === o.f) { tx = o.P ? o.P.x : S[Math.min(o.i, S.length - 1)].x; tz = o.P ? o.P.z : S[Math.min(o.i, S.length - 1)].z; }
+    else { const b = ball.position; tx = f.home.x + (b.x - f.home.x) * 0.25; tz = f.home.z + (b.z - f.home.z) * 0.25; spd *= 0.4; }
+    if (k * STEP < tune.fielder_react) { readyPose(f.fig, s.t); continue; }
+    const p = f.fig.position, dx = tx - p.x, dz = tz - p.z, d = Math.hypot(dx, dz);
+    if (d > 0.4) {
+      const remain = f === o.f ? Math.max(STEP, (o.i - k) * STEP) : 1;
+      const v = Math.min(spd, f === o.f ? Math.max(d / remain, 2) : spd);
+      p.x += dx / d * Math.min(d, v * dt); p.z += dz / d * Math.min(d, v * dt);
+      face(f.fig, tx, tz); runPose(f.fig, s.t * 13 + f.ph);
+    } else {
+      readyPose(f.fig, s.t); face(f.fig, ball.position.x, ball.position.z);
+      if (f === o.f && f.fig.userData.armL) f.fig.userData.armL.rotation.x = -2.6; // glove up
+    }
+  }
+  if (!F.decided && k >= F.decideAt) { F.decided = true; batter.visible = o.kind === 'foul'; resolve(o); }
+  if (k >= F.end) {
+    if (o.kind === 'foul') { s.phase = 'call'; s.pt = 0; }
+    else { s.phase = 'result'; s.pt = 0; }
+  }
+}
+
+// ---- Camera ------------------------------------------------------------------------------------
+const camPos = BAT_POS.clone(), camLook = BAT_LOOK.clone();
+function updateCamera(dt) {
+  const s = state; let tp, tl, k = 1 - Math.exp(-dt * 4);
+  if (scene === 'title' || scene === 'shop') {
+    const a = s.t * 0.12; tp = new V3(Math.sin(a) * 70, 30, -40 + Math.cos(a) * 70); tl = new V3(0, 4, -40); k = 1;
+  } else if (s.phase === 'intro') {
+    const u = Math.min(1, s.pt / tune.intro_time), e = u * u * (3 - 2 * u);
+    tp = new V3(-50 + 50.45 * e, 45 - 43.45 * e, -110 + 113.4 * e); tl = new V3(0, 1.2, -40 + 22 * e); k = 1;
+  } else if ((s.phase === 'flight' || s.phase === 'result') && s.flight) {
+    const b = ball.position, d = Math.max(8, Math.hypot(b.x, b.z));
+    tp = new V3(b.x * 0.45, Math.max(5, b.y * 0.5 + 4 + d * 0.08), b.z * 0.45 + 12 + d * 0.06); tl = b.clone(); k = 1 - Math.exp(-dt * 3);
+  } else { tp = BAT_POS; tl = BAT_LOOK; k = 1 - Math.exp(-dt * 5); }
+  camPos.lerp(tp, k); camLook.lerp(tl, k);
+  cam.position.copy(camPos);
+  if (s.camShake > 0) cam.position.add(new V3(Math.sin(s.t * 90) * 0.04, Math.cos(s.t * 77) * 0.04, 0));
+  cam.lookAt(camLook);
+}
+
+// ---- Animation of the people and the park -------------------------------------------------------
+function animate(dt) {
+  const s = state, u = batter.userData;
+  // Batter: stance, the charge pulling the bat back, then the swing through the plate.
+  let phi = -1.55, elev = 0.85, twist = 0;
+  if (s.swingT >= 0) {
+    const w = Math.min(1, s.swingT / tune.swing_time), e = 1 - Math.pow(1 - w, 2);
+    phi = -1.55 - (s.swing ? s.swing.charge * 0.5 : 0) + e * 3.9; elev = 0.85 - Math.sin(Math.min(1, w * 1.6) * Math.PI / 2) * 0.75 + Math.max(0, w - 0.6) * 1.2; twist = e * 0.9;
+  } else if (s.holding) { phi = -1.55 - s.charge * 0.5; elev = 0.85 + s.charge * 0.15; twist = -s.charge * 0.25; }
+  u.pivot.rotation.y = phi; u.tilt.rotation.x = -elev; u.torso.rotation.y = twist * 0.6;
+  u.legL.rotation.x = -0.15; u.legR.rotation.x = 0.15; u.hip.position.y = 0.86;
+  u.batMat.emissive.setHex(s.charge > 0 ? (Math.floor(s.t * 12) % 2 ? 0xffb000 : 0xff6a00) : 0x000000);
+  u.batMat.emissiveIntensity = s.charge;
+  // Pitcher: leg lift, arm back, release, follow-through.
+  const pu = pitcher.userData;
+  if (s.phase === 'windup' || (s.phase === 'pitch' && s.pt < 0.4)) {
+    const w = s.phase === 'windup' ? s.pt / tune.windup_time : 1 + s.pt / 0.4;
+    const lift = w < 1 ? Math.sin(Math.min(1, w / 0.7) * Math.PI) : 0;
+    pu.legL.rotation.x = -1.3 * lift; pu.hip.position.y = 0.9;
+    pu.armR.rotation.x = w < 0.75 ? w / 0.75 * 2.6 : w < 1 ? 2.6 - (w - 0.75) / 0.25 * 4.8 : -2.2 + (w - 1) * 1.4;
+    pu.armL.rotation.x = -lift * 1.2; pu.torso.rotation.x = w > 0.9 ? 0.4 : -0.1 * lift;
+    const ty = s.pitch ? s.pitch.type : 'fast'; // each pitch has its own arm slot: a tell to read
+    pu.armR.rotation.z = { fast: 0, curve: -0.2, slider: 0.75, change: 0.08 }[ty] * Math.min(1, w);
+    pu.torso.rotation.z = (ty === 'slider' ? 0.25 : ty === 'curve' ? -0.08 : 0) * Math.min(1, w);
+  } else if (!(s.flight && s.flight.out.f === pitcherFielder && s.phase === 'flight')) {
+    pu.legL.rotation.x = 0; pu.legR.rotation.x = 0; pu.armR.rotation.x = 0; pu.armR.rotation.z = 0; pu.torso.rotation.z = 0; pu.armL.rotation.x = -0.5; pu.torso.rotation.x = 0.05;
+  }
+  if (s.phase !== 'flight') for (const f of fielders) readyPose(f.fig, s.t + f.ph);
+  crouch(catcher); if (s.phase === 'pitch') catcher.userData.armL.rotation.x = -1.5;
+  catcher.visible = cam.position.z < 1 || cam.position.y > 4; // out of the way of the batting view
+  // Flags follow the wind and flutter.
+  if (windSet.visible) {
+    const a = Math.atan2(-s.wind.z, s.wind.x), m = Math.hypot(s.wind.x, s.wind.z);
+    for (const f of flags) { f.g.rotation.y = a; f.cloth.rotation.y = Math.sin(s.t * (6 + m) + f.g.position.x) * 0.25; }
+  }
+  if (lowgravSet.visible) planets.rotation.y = Math.sin(s.t * 0.05) * 0.05;
+  crowd.position.y = (s.phase === 'clear' || (s.msg === '全壘打！' && s.msgT < 2)) ? Math.abs(Math.sin(s.t * 10)) * 0.5 : 0;
+  // Ball: spin, shadow.
+  ball.rotation.x += dt * 30; ball.rotation.y += dt * 11;
+  ballShadow.visible = ball.visible; ballShadow.position.set(ball.position.x, 0.06, ball.position.z);
+  ballShadow.scale.setScalar(1 + Math.min(4, ball.position.y * 0.08));
+  trailDraw(); trail.visible = trail.visible && ball.visible;
+}
+
+// ---- Drawing: the 3D view, then the HUD over it --------------------------------------------------
+function project(v) { const p = v.clone().project(cam); return { x: (p.x + 1) / 2 * W, y: (1 - p.y) / 2 * H, z: p.z }; }
+function render3d() { R3.render(world, cam); }
+function drawReticle() {
+  const s = state; if (!(s.phase === 'ready' || s.phase === 'windup' || s.phase === 'pitch' || s.phase === 'call')) return;
+  // The strike zone, drawn faint on the plate's plane.
+  const z = [new V3(ZONE.x0, ZONE.y0, 0), new V3(ZONE.x1, ZONE.y0, 0), new V3(ZONE.x1, ZONE.y1, 0), new V3(ZONE.x0, ZONE.y1, 0)].map(project);
+  ctx.beginPath(); z.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)); ctx.closePath();
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.stroke(); ctx.setLineDash([]);
+  const c = project(new V3(s.reticle.x, s.reticle.y, 0));
+  const r = Math.abs(project(new V3(s.reticle.x + contactRadius(s.charge), s.reticle.y, 0)).x - c.x);
+  ctx.lineWidth = 3; ctx.strokeStyle = s.charge > 0 ? '#ffb000' : '#ffffff';
+  ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.arc(c.x, c.y, r * tune.perfect_threshold * 0.6, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.5; ctx.stroke();
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { ctx.beginPath(); ctx.moveTo(c.x + dx * (r + 4), c.y + dy * (r + 4)); ctx.lineTo(c.x + dx * (r + 14), c.y + dy * (r + 14)); ctx.strokeStyle = ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3; ctx.stroke(); }
+  if (s.charge > 0) { ctx.beginPath(); ctx.arc(c.x, c.y, r + 8, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * s.charge); ctx.strokeStyle = '#ff6a00'; ctx.lineWidth = 6; ctx.stroke(); }
+  // The batter's eye card: the pitch's name and where it will cross, once it is on its way.
+  const p = s.pitch;
+  if (count('eye') && s.phase === 'pitch' && p && p.t > p.dur * 0.4 && !p.crossed) {
+    const e = project(p.E), b = project(ball.position);
+    ctx.beginPath(); ctx.arc(e.x, e.y, 6, 0, Math.PI * 2); ctx.fillStyle = p.T.color; ctx.fill();
+    outlined(p.T.name, b.x, b.y - 26, 20, p.T.color);
+  }
+}
+function drawDiamond(x, y, sz) {
+  const pts = [[0, sz], [sz, 0], [0, -sz], [-sz, 0]];
+  ctx.save(); ctx.translate(x, y);
+  ctx.beginPath(); pts.forEach((p, i) => i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])); ctx.closePath();
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 2; ctx.stroke();
+  [[sz, 0], [0, -sz], [-sz, 0]].forEach((p, i) => {
+    ctx.save(); ctx.translate(p[0], p[1]); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = state.bases[i] ? '#ffd21f' : 'rgba(255,255,255,0.18)'; ctx.fillRect(-7, -7, 14, 14);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.strokeRect(-7, -7, 14, 14); ctx.restore();
+  });
+  ctx.restore();
+}
+function lights(x, y, label, n, max, color) {
+  text(label, x, y, 18, '#cfd8e3', 'left');
+  for (let i = 0; i < max; i++) { ctx.beginPath(); ctx.arc(x + 30 + i * 22, y, 7, 0, Math.PI * 2); ctx.fillStyle = i < n ? color : 'rgba(255,255,255,0.15)'; ctx.fill(); }
+}
+function drawHUD() {
+  const s = state;
+  if (s.phase === 'intro') { drawIntroCard(); return; }
+  // Scoreboard: inning, runs needed, the count, the outs and the bases.
+  panel(16, 14, 300, 186);
+  text(`第 ${s.inning} 局`, 32, 38, 26, '#ffffff', 'left'); text(`/ ${tune.innings}`, 128, 40, 18, '#9aa7b8', 'left');
+  text(`需要 ${s.need} 分　已得 ${s.runsInning}`, 32, 72, 22, s.runsInning >= s.need ? '#7dff9a' : '#ffd21f', 'left');
+  lights(32, 104, 'B', s.balls, 3, '#7dff9a'); lights(32, 128, 'S', s.strikes, 2, '#ffb36b'); lights(32, 152, 'O', s.outs, outsMax() - 1, '#ff6b6b');
+  drawDiamond(256, 120, 28);
+  text(`投手　${s.pitcherName}`, 32, 184, 16, '#e6edf5', 'left');
+  // The park and its rule, with the wind's arrow in the wind park.
+  panel(W - 336, 14, 320, 86);
+  drawParkIcon(s.park.id, W - 300, 57, 26);
+  text(s.park.name, W - 262, 40, 24, '#ffffff', 'left'); text(s.park.rule, W - 262, 74, 15, '#cfd8e3', 'left');
+  if (s.park.id === 'wind') {
+    const a = project(new V3(0, 0, -30)), b = project(new V3(s.wind.x * 4, 0, -30 + s.wind.z * 4));
+    const ang = Math.atan2(b.y - a.y, b.x - a.x), m = Math.hypot(s.wind.x, s.wind.z);
+    panel(W - 336, 106, 320, 46);
+    ctx.save(); ctx.translate(W - 300, 129); ctx.rotate(ang); ctx.fillStyle = '#ff9a3c';
+    ctx.beginPath(); ctx.moveTo(18, 0); ctx.lineTo(2, -11); ctx.lineTo(2, -4); ctx.lineTo(-16, -4); ctx.lineTo(-16, 4); ctx.lineTo(2, 4); ctx.lineTo(2, 11); ctx.closePath(); ctx.fill(); ctx.restore();
+    text(`風力 ${m.toFixed(1)}　${s.wind.z < -0.8 ? '順風（往外野吹）' : s.wind.z > 0.8 ? '逆風（往本壘吹）' : '側風'}`, W - 270, 129, 16, '#ffe2c0', 'left');
+  }
+  // Held cards, small, bottom left.
+  if (s.cards.length) {
+    panel(16, H - 66, Math.min(560, 18 + s.cards.length * 44), 50);
+    s.cards.slice(0, 12).forEach((id, i) => { panel(26 + i * 44, H - 58, 36, 34, '#f4ead2', 6); drawIcon(id, 44 + i * 44, H - 41, 13, '#3a2a1a'); });
+  }
+  text(`總分 ${s.score}`, W - 24, H - 40, 22, '#ffffff', 'right');
+  if (s.hintT > 0 && s.phase !== 'intro') { const w = Math.min(900, 40 + s.hint.length * 22); panel(W / 2 - w / 2, H - 120, w, 44, 'rgba(20,26,38,0.85)', 10); text(s.hint, W / 2, H - 98, 20, '#ffffff'); }
+  // The call or the play's result, big.
+  if (s.msg && s.msgT < 2.2 && s.phase !== 'intro') {
+    const k = Math.min(1, s.msgT * 6), sz = 64 * (1.3 - 0.3 * k);
+    outlined(s.msg, W / 2, 230, sz, s.msgColor); if (s.sub) outlined(s.sub, W / 2, 288, 28, '#ffffff');
+  }
+  if (s.phase === 'call' && s.pitch) text(`${s.pitch.T.name}　${Math.round(s.pitch.speed * 3.6)} km/h`, W / 2, 322, 18, '#e6edf5');
+  if (s.flash > 0) { ctx.fillStyle = `rgba(255,255,255,${s.flash * 2})`; ctx.fillRect(0, 0, W, H); outlined('甜蜜點！', W / 2, 360, 40, '#ffd21f'); }
+  if (s.phase === 'intro') drawIntroCard();
+}
+function drawIntroCard() { // the inning's situation card
+  const s = state, a = Math.min(1, s.pt * 3);
+  ctx.globalAlpha = a;
+  panel(W / 2 - 330, 150, 660, 330, '#f4ead2', 18, '#3a2a1a');
+  panel(W / 2 - 330, 150, 660, 70, '#d7263d', 18);
+  text(`第 ${s.inning} 局`, W / 2, 186, 38, '#ffffff');
+  drawParkIcon(s.park.id, W / 2 - 250, 270, 40);
+  text(s.park.name, W / 2 - 190, 254, 34, '#3a2a1a', 'left'); text(s.park.rule, W / 2 - 190, 292, 19, '#5a4632', 'left');
+  const on = s.bases.map((b, i) => b ? ['一', '二', '三'][i] : null).filter(Boolean);
+  text(`落後 ${s.deficit} 分　${on.length ? on.join('、') + '壘有人' : '壘上無人'}　${s.outs} 出局`, W / 2, 350, 24, '#3a2a1a');
+  text(`這局要打回 ${s.need} 分`, W / 2, 398, 36, '#d7263d');
+  text(`投手：${s.pitcherName}　${pitchList()}`, W / 2, 444, 18, '#5a4632');
+  ctx.globalAlpha = 1;
+  if (s.pt > 0.4) text('空白鍵跳過', W / 2, 510, 16, '#ffffff');
+}
+function pitchList() {
+  const i = state.inning, l = ['直球'];
+  if (i >= tune.curve_from) l.push('曲球'); if (i >= tune.slider_from) l.push('滑球'); if (i >= tune.change_from) l.push('變速球');
+  return '球種：' + l.join('、');
+}
+// Small vector icons for the parks and the cards; every one drawn, never a font symbol.
+function drawParkIcon(id, x, y, r) {
+  ctx.save(); ctx.translate(x, y); ctx.lineWidth = Math.max(2, r / 8); ctx.lineCap = 'round';
+  if (id === 'lowgrav') { ctx.fillStyle = '#ffd8a8'; ctx.beginPath(); ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2); ctx.fill(); ctx.fillStyle = '#6a3fb5'; ctx.beginPath(); ctx.arc(r * 0.35, -r * 0.2, r * 0.7, 0, Math.PI * 2); ctx.fill(); }
+  else if (id === 'wind') { ctx.strokeStyle = '#ff9a3c'; for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(-r, -r * 0.5 + i * r * 0.5); ctx.bezierCurveTo(-r * 0.2, -r * 0.8 + i * r * 0.5, r * 0.4, -r * 0.2 + i * r * 0.5, r, -r * 0.5 + i * r * 0.5); ctx.stroke(); } }
+  else if (id === 'spring') { ctx.strokeStyle = '#ffd21f'; ctx.beginPath(); for (let i = 0; i <= 8; i++) { const yy = r - i * r / 4; ctx.lineTo(i % 2 ? r * 0.6 : -r * 0.6, yy); } ctx.stroke(); }
+  else if (id === 'roof') { ctx.strokeStyle = '#9fd4ff'; ctx.beginPath(); ctx.arc(0, r * 0.4, r, Math.PI, 0); ctx.stroke(); for (const k of [-0.5, 0, 0.5]) { ctx.beginPath(); ctx.moveTo(k * r, r * 0.4); ctx.lineTo(k * r * 0.6, r * 0.4 - Math.sqrt(1 - k * k * 0.36) * r); ctx.stroke(); } }
+  else { ctx.fillStyle = '#6cbd55'; ctx.beginPath(); ctx.moveTo(0, r); ctx.lineTo(r, 0); ctx.lineTo(0, -r); ctx.lineTo(-r, 0); ctx.closePath(); ctx.fill(); ctx.fillStyle = '#ffffff'; for (const [a, b] of [[r * 0.8, 0], [0, -r * 0.8], [-r * 0.8, 0]]) ctx.fillRect(a - 3, b - 3, 6, 6); }
+  ctx.restore();
+}
+function drawIcon(id, x, y, r, col) {
+  ctx.save(); ctx.translate(x, y); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = Math.max(2, r / 5); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const line = (a, b, c, d) => { ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c, d); ctx.stroke(); };
+  const bat = (w) => { ctx.save(); ctx.rotate(-Math.PI / 4); ctx.beginPath(); ctx.moveTo(-r, -w * 0.4); ctx.lineTo(r * 0.9, -w); ctx.arc(r * 0.9, 0, w, -Math.PI / 2, Math.PI / 2); ctx.lineTo(-r, w * 0.4); ctx.closePath(); ctx.fill(); ctx.restore(); };
+  switch (id) {
+    case 'power': bat(r * 0.22); line(r * 0.5, -r * 0.9, r * 0.9, -r * 1.1); line(r * 0.8, -r * 0.5, r * 1.1, -r * 0.6); break;
+    case 'heavy': bat(r * 0.32); ctx.fillRect(-r, r * 0.4, r * 0.8, r * 0.6); break;
+    case 'sweet': for (const k of [1, 0.6]) { ctx.beginPath(); ctx.arc(0, 0, r * k, 0, Math.PI * 2); ctx.stroke(); } ctx.beginPath(); ctx.arc(0, 0, r * 0.2, 0, Math.PI * 2); ctx.fill(); break;
+    case 'eye': ctx.beginPath(); ctx.moveTo(-r, 0); ctx.quadraticCurveTo(0, -r, r, 0); ctx.quadraticCurveTo(0, r, -r, 0); ctx.stroke(); ctx.beginPath(); ctx.arc(0, 0, r * 0.32, 0, Math.PI * 2); ctx.fill(); break;
+    case 'quick': ctx.beginPath(); ctx.moveTo(r * 0.2, -r); ctx.lineTo(-r * 0.5, r * 0.15); ctx.lineTo(0, r * 0.15); ctx.lineTo(-r * 0.2, r); ctx.lineTo(r * 0.5, -r * 0.15); ctx.lineTo(0, -r * 0.15); ctx.closePath(); ctx.fill(); break;
+    case 'line': line(-r, 0, r * 0.6, 0); ctx.beginPath(); ctx.moveTo(r, 0); ctx.lineTo(r * 0.4, -r * 0.45); ctx.lineTo(r * 0.4, r * 0.45); ctx.closePath(); ctx.fill(); line(-r, -r * 0.5, -r * 0.3, -r * 0.5); line(-r, r * 0.5, -r * 0.3, r * 0.5); break;
+    case 'bounce': ctx.fillRect(r * 0.6, -r, r * 0.3, r * 2); ctx.beginPath(); ctx.moveTo(-r, r * 0.6); ctx.lineTo(r * 0.5, -r * 0.1); ctx.lineTo(-r * 0.6, -r * 0.8); ctx.stroke(); break;
+    case 'moon': ctx.beginPath(); ctx.arc(0, 0, r * 0.9, Math.PI * 0.3, Math.PI * 1.7); ctx.arc(r * 0.35, 0, r * 0.65, Math.PI * 1.55, Math.PI * 0.45, true); ctx.closePath(); ctx.fill(); break;
+    case 'tail': for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.moveTo(-r, -r * 0.6 + i * r * 0.6); ctx.quadraticCurveTo(0, -r * 1.0 + i * r * 0.6, r, -r * 0.6 + i * r * 0.6); ctx.stroke(); } break;
+    case 'slow': ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke(); line(0, 0, 0, -r * 0.65); line(0, 0, r * 0.45, r * 0.2); break;
+    case 'out': ctx.beginPath(); ctx.roundRect(-r * 0.8, -r * 0.5, r * 1.4, r * 1.4, r * 0.4); ctx.fill(); for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.roundRect(-r * 0.8 + i * r * 0.36, -r, r * 0.3, r * 0.7, r * 0.15); ctx.fill(); } ctx.beginPath(); ctx.roundRect(r * 0.5, -r * 0.2, r * 0.5, r * 0.3, r * 0.15); ctx.fill(); break;
+    case 'wheels': ctx.beginPath(); ctx.moveTo(-r * 0.6, -r * 0.5); ctx.lineTo(-r * 0.2, -r * 0.5); ctx.lineTo(0, 0); ctx.lineTo(r, r * 0.2); ctx.lineTo(r, r * 0.6); ctx.lineTo(-r * 0.6, r * 0.6); ctx.closePath(); ctx.fill(); line(-r * 1.1, -r * 0.2, -r * 0.75, -r * 0.2); line(-r * 1.2, r * 0.25, -r * 0.8, r * 0.25); break;
+    case 'dome': ctx.beginPath(); ctx.arc(0, r * 0.5, r, Math.PI, 0); ctx.stroke(); line(-r, r * 0.5, r, r * 0.5); line(0, r * 0.5, 0, -r * 0.5); break;
+    case 'spring': ctx.beginPath(); for (let i = 0; i <= 8; i++) ctx.lineTo(i % 2 ? r * 0.6 : -r * 0.6, r - i * r / 4); ctx.stroke(); break;
+  }
+  ctx.restore();
+}
+
+// ---- Cards scene: pick one of the offered cards ----------------------------------------------
+function cardRects() {
+  const n = state.offer.length, cw = 230, gap = 26, x0 = W / 2 - (n * cw + (n - 1) * gap) / 2;
+  return state.offer.map((id, i) => ({ id, x: x0 + i * (cw + gap), y: 190, w: cw, h: 330 }));
+}
+function pickCard(i) {
+  const s = state; s.cards.push(s.offer[i]); sfx.pick();
+  events.push({ type: 'card', id: s.offer[i] });
+  startInning(s.inning + 1); scene = 'play';
+}
+function drawCards() {
+  const s = state; ctx.fillStyle = 'rgba(10,14,22,0.72)'; ctx.fillRect(0, 0, W, H);
+  outlined(`攻下第 ${s.inning} 局！選一張能力卡`, W / 2, 110, 40, '#ffd21f');
+  text(`下一局：第 ${s.inning + 1} 局`, W / 2, 156, 20, '#cfd8e3');
+  cardRects().forEach((r, i) => {
+    const c = cardById(r.id), sel = i === s.pick, lift = sel ? -12 : 0;
+    panel(r.x, r.y + lift, r.w, r.h, '#f4ead2', 16, sel ? '#ffd21f' : '#3a2a1a');
+    if (sel) { ctx.lineWidth = 5; ctx.strokeStyle = '#ffd21f'; ctx.beginPath(); ctx.roundRect(r.x - 3, r.y + lift - 3, r.w + 6, r.h + 6, 18); ctx.stroke(); }
+    panel(r.x + 14, r.y + lift + 14, r.w - 28, 150, '#2f5e8a', 10);
+    for (let k = 0; k < 6; k++) { ctx.fillStyle = k % 2 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'; ctx.fillRect(r.x + 14, r.y + lift + 14 + k * 25, r.w - 28, 25); }
+    drawIcon(r.id, r.x + r.w / 2, r.y + lift + 89, 44, '#f4ead2');
+    text(c.name, r.x + r.w / 2, r.y + lift + 198, 28, '#3a2a1a');
+    wrapText(c.desc, r.x + r.w / 2, r.y + lift + 240, r.w - 36, 18, '#5a4632');
+    const n = count(r.id); if (n) text(`已有 ${n} 張`, r.x + r.w / 2, r.y + lift + 300, 15, '#8a6a4a');
+    panel(r.x + r.w / 2 - 18, r.y + lift + r.h - 4, 36, 30, '#3a2a1a', 8); text(`${i + 1}`, r.x + r.w / 2, r.y + lift + r.h + 11, 18, '#f4ead2');
+  });
+  text('按 1 / 2 / 3 或點卡片選擇　←→ 加 Enter 也可以', W / 2, H - 70, 18, '#e6edf5');
+}
+function wrapText(str, x, y, maxW, size, col) {
+  ctx.font = `bold ${size}px ${FONT}`; let line = '', yy = y;
+  for (const ch of str) { if (ctx.measureText(line + ch).width > maxW) { text(line, x, yy, size, col); line = ch; yy += size + 6; } else line += ch; }
+  if (line) text(line, x, yy, size, col);
+}
+
+// ---- Shop scene: permanent upgrades bought with tickets ----------------------------------------
+function drawShop() {
+  ctx.fillStyle = 'rgba(10,14,22,0.75)'; ctx.fillRect(0, 0, W, H);
+  outlined('永久升級', W / 2, 110, 44, '#ffd21f'); text(`球票 ${meta.tickets} 張`, W / 2, 160, 22, '#ffffff');
+  UPGRADES.forEach((u, i) => {
+    const y = 220 + i * 120, lv = meta.lv[u.id], maxed = lv >= u.max, cost = u.cost[lv];
+    panel(W / 2 - 330, y, 660, 100, '#f4ead2', 14, '#3a2a1a');
+    panel(W / 2 - 316, y + 14, 72, 72, '#2f5e8a', 10); drawIcon(['sweet', 'power', 'eye'][i], W / 2 - 280, y + 50, 24, '#f4ead2');
+    text(`${i + 1}. ${u.name}`, W / 2 - 226, y + 34, 26, '#3a2a1a', 'left'); text(u.desc, W / 2 - 226, y + 70, 18, '#5a4632', 'left');
+    text(`等級 ${lv}/${u.max}`, W / 2 + 200, y + 34, 18, '#3a2a1a', 'right');
+    text(maxed ? '已滿級' : `${cost} 張`, W / 2 + 310, y + 50, 22, maxed ? '#8a6a4a' : meta.tickets >= cost ? '#1f7a3a' : '#b03030', 'right');
+  });
+  text('按 1 / 2 / 3 購買　Enter 或 Esc 返回', W / 2, H - 60, 20, '#e6edf5');
+}
+
+// ---- Scenes table ---------------------------------------------------------------------------
+const figuresSet = new THREE.Scene();
+let figureList = null;
+function buildFigures() {
+  figuresSet.background = new THREE.Color(0x8fd3ff);
+  figuresSet.add(new THREE.HemisphereLight(0xffffff, 0x4a6b3a, 1.2));
+  const d = new THREE.DirectionalLight(0xffffff, 1.4); d.position.set(3, 8, 6); figuresSet.add(d);
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(40, 20), new THREE.MeshLambertMaterial({ map: grassTex })); g.rotation.x = -Math.PI / 2; figuresSet.add(g);
+  const b = makeBatter(); b.userData.pivot.rotation.y = -1.2; b.userData.tilt.rotation.x = -0.8; b.rotation.y = 0.6;
+  const p = makePitcher(); p.userData.legL.rotation.x = -1.2; p.userData.armR.rotation.x = 2.4; p.rotation.y = 0.5;
+  const c = makeCatcher(); c.rotation.y = 0.2;
+  const f = makeFielder(1); readyPose(f, 0); f.rotation.y = 0.3;
+  const r = makeRunner(); runPose(r, 1.2); r.rotation.y = Math.PI / 2;
+  figureList = [[b, '打者（你）'], [p, '投手'], [c, '捕手'], [f, '野手'], [r, '跑者（你的隊）']];
+  figureList.forEach(([o], i) => { o.position.set(-5.2 + i * 2.6, 0, 0); figuresSet.add(o); });
+}
+const scenes = {
+  figures: {
+    update(dt) { state.t += dt; },
+    draw() {
+      if (!figureList) buildFigures();
+      cam.position.set(0, 1.5, 11); cam.lookAt(0, 0.9, 0); R3.render(figuresSet, cam);
+      clear2d(); text('Freak Park Slugger：角色一覽', W / 2, 40, 28, '#1b1f2a');
+      figureList.forEach(([o, name]) => { const p = project(new V3(o.position.x, -0.25, o.position.z)); panel(p.x - 80, p.y - 4, 160, 34, 'rgba(20,26,38,0.8)', 8); text(name, p.x, p.y + 13, 18, '#ffffff'); });
+    },
+  },
+  title: {
+    update(dt) {
+      state.t += dt; updateCamera(dt);
+      if (pressed('Enter') || pressed('Space') || mouse.clicked) { mouse.clicked = false; reset(); scene = 'play'; }
+      else if (pressed('KeyU')) scene = 'shop';
+      mouse.clicked = false;
+    },
+    draw() {
+      render3d(); clear2d();
+      ctx.fillStyle = 'rgba(10,14,22,0.45)'; ctx.fillRect(0, 0, W, H);
+      outlined(TITLE, W / 2, 150, 76, '#ffd21f'); outlined('怪咖球場強打者', W / 2, 222, 36, '#ffffff');
+      text('一局一座怪咖球場，三個出局數內把分數打回來，打完九局就通關', W / 2, 276, 20, '#e6edf5');
+      panel(W / 2 - 360, 320, 720, 150);
+      CONTROLS.forEach((c, i) => text(c, W / 2, 352 + i * 42, 20, '#e6edf5'));
+      outlined('Enter 開始', W / 2, 530, 36, '#ffffff');
+      text(`U：永久升級（球票 ${meta.tickets} 張）`, W / 2, 584, 20, '#cfd8e3');
+    },
+  },
+  shop: {
+    update(dt) {
+      state.t += dt; updateCamera(dt);
+      UPGRADES.forEach((u, i) => {
+        if (pressed('Digit' + (i + 1))) { const lv = meta.lv[u.id], c = u.cost[lv]; if (lv < u.max && meta.tickets >= c) { meta.tickets -= c; meta.lv[u.id]++; saveMeta(); sfx.pick(); } }
+      });
+      if (pressed('Enter') || pressed('Escape') || pressed('KeyU')) scene = 'title';
+    },
+    draw() { render3d(); clear2d(); drawShop(); },
+  },
+  play: {
+    update(dt) {
+      if (pressed('KeyP') || pressed('Escape')) { scene = 'pause'; return; }
+      updatePlay(dt); animate(dt); updateCamera(dt);
+    },
+    draw() { render3d(); clear2d(); drawReticle(); drawHUD(); },
+  },
+  cards: {
+    update(dt) {
+      const s = state; s.t += dt; animate(dt);
+      const n = s.offer.length;
+      for (let i = 0; i < n; i++) if (pressed('Digit' + (i + 1))) { pickCard(i); return; }
+      if (pressed('ArrowLeft')) s.pick = (s.pick + n - 1) % n;
+      if (pressed('ArrowRight')) s.pick = (s.pick + 1) % n;
+      if (mouse.hover) { mouse.hover = false; cardRects().forEach((r, i) => { if (mouse.x > r.x && mouse.x < r.x + r.w && mouse.y > r.y && mouse.y < r.y + r.h) s.pick = i; }); }
+      if (mouse.clicked) { mouse.clicked = false; const r = cardRects()[s.pick]; if (mouse.x > r.x && mouse.x < r.x + r.w && mouse.y > r.y && mouse.y < r.y + r.h) { pickCard(s.pick); return; } }
+      if (pressed('Enter')) { pickCard(s.pick); return; }
+      mouse.clicked = false;
+    },
+    draw() { render3d(); clear2d(); drawHUD(); drawCards(); },
+  },
+  pause: {
+    update() { if (pressed('KeyP') || pressed('Escape')) scene = 'play'; },
+    draw() { scenes.play.draw(); ctx.fillStyle = 'rgba(10,14,22,0.6)'; ctx.fillRect(0, 0, W, H); outlined('暫停', W / 2, H / 2 - 20, 56, '#ffffff'); text('P 繼續', W / 2, H / 2 + 40, 22, '#cfd8e3'); },
+  },
+  over: {
+    update(dt) { state.t += dt; animate(dt); if (pressed('KeyR') || pressed('Enter')) { reset(); scene = 'play'; } else if (pressed('KeyT')) scene = 'title'; },
+    draw() { render3d(); clear2d(); drawEnd('挑戰結束', '#ff6b6b', 'R 再挑戰一次　T 回標題（買永久升級）'); },
+  },
+  results: {
+    update(dt) { state.t += dt; animate(dt); if (pressed('Enter')) { reset(); scene = 'play'; } else if (pressed('KeyT')) scene = 'title'; },
+    draw() { render3d(); clear2d(); drawEnd('九局通關！', '#ffd21f', 'Enter 再玩一次　T 回標題'); },
+  },
+};
+function drawEnd(title, col, keys) {
+  const s = state; ctx.fillStyle = 'rgba(10,14,22,0.7)'; ctx.fillRect(0, 0, W, H);
+  outlined(title, W / 2, 150, 64, col); text(s.gained, W / 2, 215, 26, '#ffffff');
+  panel(W / 2 - 300, 260, 600, 230, '#f4ead2', 16, '#3a2a1a');
+  const rows = [['攻下局數', `${s.cleared} / ${tune.innings}`], ['總得分', s.score], ['安打', s.hits], ['全壘打', s.hrs], ['獲得球票', s.tickets]];
+  rows.forEach(([a, b], i) => { text(a, W / 2 - 250, 296 + i * 42, 22, '#5a4632', 'left'); text(`${b}`, W / 2 + 250, 296 + i * 42, 24, '#3a2a1a', 'right'); });
+  if (s.cards.length) { text('這場的卡：', W / 2 - 300, 524, 18, '#cfd8e3', 'left'); s.cards.slice(0, 10).forEach((id, i) => text(cardById(id).name, W / 2 - 200 + (i % 5) * 110, 524 + Math.floor(i / 5) * 28, 16, '#ffffff', 'left')); }
+  outlined(keys, W / 2, H - 70, 24, '#ffffff');
+}
+
+// ---- Loop: fixed step, frame time clamped ---------------------------------------------
+function step() {
+  if (pressed('KeyM')) { setMuted(!muted); hit.delete('KeyM'); }
+  scenes[scene].update(STEP); hit.clear();
+}
+let last, acc = 0, ALPHA = 1;
+function tick() {
+  const now = clock.now();
+  acc += Math.min(now - last, 0.25); last = now;
+  while (acc >= STEP) { step(); acc -= STEP; }
+  ALPHA = acc / STEP;
+  drawFrame();
+}
+function drawFrame() { scenes[scene].draw(); }
+function frame() { tick(); requestAnimationFrame(frame); }
+function timer() { if (document.visibilityState === 'visible' && clock.now() - last > 0.1) tick(); }
+
+// ---- What a check can read and drive (?manual=1 stops the loop; players never see it) ----
+window.game = {
+  get scene() { return scene; },
+  get state() { return state; },
+  press(code) { hit.add(code); },
+  hold(code, on) { on ? down.add(code) : down.delete(code); },
+  get events() { return events; },
+  step(n = 1, draw = true, alpha = 1) {
+    for (let i = 0; i < n; i++) step();
+    if (draw) { ALPHA = alpha; drawFrame(); }
+  },
+};
+
+addEventListener('resize', fit); fit();
+reset();
+scene = params.get('scene') || 'title';
+if (scene === 'play') updateCamera(1);
+last = clock.now();
+if (params.get('manual') === '1') drawFrame();
+else { requestAnimationFrame(frame); setInterval(timer, 50); }
+</script>
+</body>
+</html>

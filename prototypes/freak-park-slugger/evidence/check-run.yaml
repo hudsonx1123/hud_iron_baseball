@@ -1,0 +1,111 @@
+# The one-shot's small check (check-run/1).
+# Written by one-shot-check.sh --record: the results are /prototype's reading of
+# evidence/self-check.tsv; never edited by hand.
+kind: check-run/1
+engine: web
+browser: "HeadlessChrome/156.0.8078.4"
+time: "2026-12-04 17:35:09"
+checks:
+  - id: boots
+    result: pass
+    evidence:
+      - "evidence/self-check.tsv"
+  - id: shot
+    result: pass
+    evidence:
+      - "evidence/play.png"
+  - id: outlines
+    result: pass
+    evidence:
+      - "evidence/figures.png"
+  - id: brief-words
+    result: pass
+    evidence:
+      - "evidence/brief-words.tsv"
+  - id: emoji
+    result: pass
+    evidence:
+      - "evidence/self-check.tsv"
+  - id: nearest-game
+    result: pass
+    evidence:
+      - "evidence/nearest-game.txt"
+brief_checklist:
+  - id: L1
+    result: pass
+    evidence: "evidence/parks.png"
+    item: "Look: 明亮乾淨的低多邊形玩具風。球場像桌上模型組：草地是兩種綠的格紋、紅土內野、白色壘包；每座怪咖球場有自己的招牌色（低重力 = 紫色星空看台、強風 = 飄動的橘色風旗、彈簧牆 = 黃黑條紋彈墊、屋頂 = 半透明藍色圓頂）。投手、打者和守備員都是有頭、身體、手腳的方塊小人，不是圓球或 emoji。招牌細節：球飛行時拖一條粉筆白軌跡，落地處留下記號。卡片是厚紙球員卡風格。*(provisional)*"
+  - id: L2
+    result: pass
+    evidence: "index.html:792"
+    item: "References: Neon White（乾淨的低多邊形）*(guessed)*；Hades、Balatro（每關之間挑一個升級，看得出怎麼疊加）*(guessed)*；街機棒球遊戲的誇張全壘打演出 *(guessed)*。"
+  - id: L3
+    result: pass
+    evidence: "index.html:945"
+    item: "View: 3D · Camera: 打者後方偏高的固定視角，看得到投手和整個外野；打出去後鏡頭跟著球飛，落地再回來。*(provisional)*"
+  - id: L4
+    result: pass
+    evidence: "evidence/figures.png"
+    item: "every figure drawn, no emoji, no plain circles."
+  - id: F1
+    result: pass
+    evidence: "index.html:530"
+    item: "AI 投手：4 種球（直球、曲球、滑球、變速球），每種軌跡和投球動作不同"
+  - id: F2
+    result: pass
+    evidence: "index.html:562"
+    item: "打擊：準星瞄準加時機判定，打中甜蜜點會更遠更直，並有閃光與音效；按住蓄力打強力揮擊"
+  - id: F3
+    result: pass
+    evidence: "index.html:653"
+    item: "打擊結果判定：落點、距離、守備員接球範圍，決定出局、一壘到全壘打；好壞球、三振、保送；跑者自動推進"
+  - id: F4
+    result: pass
+    evidence: "evidence/parks.png"
+    item: "4 座怪咖球場加 1 座普通球場：低重力、強風（局中會變向）、彈簧外野牆、會反彈的圓頂，用真的球體物理"
+  - id: F5
+    result: pass
+    evidence: "index.html:492"
+    item: "9 局挑戰：每局隨機情境（比分、壘上跑者、出局數、要求分數），難度逐局上升"
+  - id: F6
+    result: pass
+    evidence: "index.html:165"
+    item: "每局後 3 選 1 能力卡，約 12 種，例如蓄力更快、看得到球種、球過牆多彈一次、低重力加成"
+  - id: F7
+    result: pass
+    evidence: "evidence/play.png"
+    item: "比分、出局數、好壞球數、要求分數大字顯示；結算畫面"
+  - id: F8
+    result: pass
+    evidence: "index.html:154"
+    item: "局外貨幣與永久升級，存在瀏覽器裡 (thin stand-in)"
+  - id: S1
+    result: pass
+    evidence: "index.html:492"
+    item: "隨機情境（每局給打者和情境）· in the slice"
+  - id: S2
+    result: pass
+    evidence: "index.html:1142"
+    item: "能力卡升級 · in the slice"
+  - id: S3
+    result: pass
+    evidence: "index.html:598"
+    item: "怪咖球場物理（低重力、風、彈簧牆、屋頂反彈）· in the slice"
+  - id: S4
+    result: pass
+    evidence: "index.html:154"
+    item: "局外永久升級 · thin stand-in *(guessed)*"
+  - id: M1
+    result: pass
+    evidence: "evidence/play.png"
+    item: "畫面出現第 1 局：普通球場、情境卡寫著「0 比 1 落後，需要 2 分」。投手抬腿投出一顆直球，提示一行字「把準星移到球會到的地方，點擊揮棒」。第一球大概會揮空或打成界外；第二、三球開始抓到時機，打準甜蜜點時會有清脆的音效和閃光，球飛很遠。拿到 2 分後過關，出現 3 張卡片，例如「強打：蓄力更快」、「選球眼：看得到球種提示」、「彈射手套：撞牆的球多彈一段」。選完進第 2 局，換成低重力球場：同樣的揮棒，球飛到看台後面，這就是混搭的接縫，第一次感受到場地改變了你的打擊。"
+  - id: C1
+    result: pass
+    evidence: "index.html:530"
+    item: "第 1–2 局是練習：只有直球，球場溫和。第 3 局開始有變化球，加上強風或彈簧牆這種會「搶走」好球的球場，也就是第一次真正的麻煩。之後投手球種越來越多、球速越來越快，要求的分數越來越高。一局在 3 個出局數內沒打到要求的分數，這次挑戰就結束，只留下貨幣。"
+measures:
+  - id: step-time
+    value: 1.000
+    unit: ms
+    by: browser
+    detail: "mean 0.025 ms, slowest 1.000 ms, 452 steps"
